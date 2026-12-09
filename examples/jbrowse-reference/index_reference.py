@@ -7,11 +7,10 @@ from contextlib import closing
 from pathlib import Path
 
 import yaml
+from icdc_jbrowse_reference import index_references
 from neo4j import READ_ACCESS, GraphDatabase
 from neo4j.exceptions import AuthError
 from opensearchpy import OpenSearch
-
-from icdc_jbrowse_reference import index_references
 
 ROOT = Path(__file__).resolve().parent
 
