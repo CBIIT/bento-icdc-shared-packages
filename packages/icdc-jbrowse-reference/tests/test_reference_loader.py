@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from icdc_jbrowse_reference import cli
+from icdc_jbrowse_reference import cli, index_references
 from icdc_jbrowse_reference import reference_loader as loader
 from icdc_jbrowse_reference.canonical_reference import Catalog
 
@@ -139,35 +139,57 @@ class ReferenceTests(unittest.TestCase):
             self.assertEqual(doc["reference_seq_evidence"][0]["value"], "DemoRef1")
             self.assertEqual(doc["reference_assets"], {})
 
-    def test_yaml_config_with_neo4j_candidates(self):
+    def test_cli_reads_candidates_from_the_files_index(self):
         client = SearchClient()
+        client.indices.docs["files"]["01"] = {
+            "uuid": "01", "file_name": "example.bam", "study_code": "DEMO", "type": "file",
+        }
         with TemporaryDirectory() as directory:
             root = Path(directory)
             config = root / "es_config.yml"
             config.write_text(
-                "Config:\n  es_host: http://localhost:9200\n  neo4j_database: testing\n"
-                "  jbrowse:\n    reference_catalog_file: catalog.yml\n"
-                "    neo4j_query: MATCH (n) RETURN n.uuid AS uuid\n",
+                "Config:\n  es_host: http://localhost:9200\n"
+                "  jbrowse:\n    reference_catalog_file: catalog.yml\n",
                 encoding="utf-8",
             )
             definitions = root / "indices.yml"
             definitions.write_text(
-                "Indices:\n  - type: reference\n    index_name: reference\n", encoding="utf-8"
+                "Indices:\n  - type: reference\n    index_name: reference\n",
+                encoding="utf-8",
             )
             (root / "catalog.yml").write_text(CATALOG, encoding="utf-8")
-            rows = (row for row in [{"uuid": "01", "file_name": "a.vcf", "study_code": "DEMO"}])
             with (
                 patch.object(cli, "open_search", return_value=client),
-                patch.object(cli, "open_neo4j") as open_neo4j,
-                patch.object(cli, "neo4j_documents", return_value=rows) as read_neo4j,
                 patch.object(loader, "read_reference_evidence", return_value=[]),
             ):
-                result = cli.run(
-                    config, definitions, from_neo4j=True, resolve_file=lambda _: "synthetic.vcf"
-                )
-            driver = open_neo4j.return_value.__enter__.return_value
-            read_neo4j.assert_called_once_with(driver, "MATCH (n) RETURN n.uuid AS uuid", "testing")
+                result = cli.run(config, definitions, resolve_file=lambda _: "example.bam")
             self.assertEqual(result["reference"]["missing"], 1)
+            self.assertEqual(client.cleared, 1)
+
+    def test_parent_supplies_file_rows_and_endpoint(self):
+        client = SearchClient()
+        del client.indices.docs["files"]
+        with TemporaryDirectory() as directory:
+            catalog = Path(directory) / "parent-catalog.yml"
+            catalog.write_text(CATALOG, encoding="utf-8")
+            with (
+                patch.object(loader, "get_file_download_url", return_value="example.bam") as url,
+                patch.object(loader, "read_reference_evidence") as read,
+            ):
+                read.return_value = loader.bam_evidence({"SQ": [{"AS": "DemoRef1"}]}, "01")
+                counts = index_references(
+                    client,
+                    {"index_name": "reference"},
+                    catalog_location=catalog,
+                    file_service_api="https://files.example.invalid/api",
+                    documents=iter([
+                        {"uuid": "01", "file_name": "example.bam", "study_code": "DEMO"}
+                    ]),
+                )
+            url.assert_called_once_with("01", endpoint="https://files.example.invalid/api")
+            self.assertEqual(counts, {"collected": 1, "missing": 0, "error": 0})
+            self.assertEqual(client.indices.docs["reference"]["DEMO:BAM"]["reference_id"], "demo")
+            self.assertEqual(client.cleared, 0)
 
     def test_read_error_does_not_map_to_default_or_emit_exception_message(self):
         client = SearchClient()
