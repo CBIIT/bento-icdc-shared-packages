@@ -1,0 +1,6 @@
+-c security/constraints.txt
+-e ./packages/icdc-ui
+-e ./packages/icdc-utils
+-e ./packages/icdc-data
+-e ./packages/icdc-ml
+-e ./packages/icdc-jbrowse-reference

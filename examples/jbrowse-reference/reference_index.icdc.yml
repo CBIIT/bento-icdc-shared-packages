@@ -1,0 +1,55 @@
+Indices:
+  - index_name: reference
+    type: reference
+    source_index: files
+    mapping:
+      study_code:
+        type: keyword
+      file_format:
+        type: keyword
+      status:
+        type: keyword
+      error_type:
+        type: keyword
+      reference_seq_evidence:
+        type: nested
+        properties:
+          source_file_uuid:
+            type: keyword
+          source:
+            type: keyword
+          key:
+            type: keyword
+          value:
+            type: text
+            fields:
+              keyword:
+                type: keyword
+                ignore_above: 2048
+      reference_id:
+        type: keyword
+      mapping_status:
+        type: keyword
+      sequence_verified:
+        type: boolean
+      jbrowse_assembly_name:
+        type: keyword
+      asset_status:
+        type: keyword
+      catalog_commit:
+        type: keyword
+      catalog_sha256:
+        type: keyword
+      inspected_file_uuid:
+        type: keyword
+      reference_assets:
+        type: object
+        properties:
+          fasta_file:
+            type: keyword
+          fai_file:
+            type: keyword
+          gzi_file:
+            type: keyword
+
+

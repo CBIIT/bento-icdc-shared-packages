@@ -1,0 +1,20 @@
+services:
+  neo4j:
+    volumes:
+      - neo4j-dump-data:/data
+
+  neo4j-restore:
+    image: neo4j:5.26-community
+    profiles: [restore]
+    command: ["neo4j-admin", "database", "load", "neo4j", "--from-path=/backups"]
+    volumes:
+      - neo4j-dump-data:/data
+      - type: bind
+        source: "${NEO4J_DUMP:-./data/neo-4-j-neo4j-Jul-28-2026-15-50-50.dump}"
+        target: /backups/neo4j.dump
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  neo4j-dump-data:
