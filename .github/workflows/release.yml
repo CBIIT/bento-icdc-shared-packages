@@ -42,7 +42,10 @@ jobs:
           python-version: '3.12'
 
       - name: Install release tooling
-        run: python -m pip install -r requirements-dev.txt
+        run: |
+          # Hatchling 1.31.0 defaults to Core Metadata 2.4.
+          python -m pip install -r requirements-dev.txt 'hatchling==1.31.0'
+          python -m pip show hatchling packaging twine
 
       - name: Validate the release version
         id: versions
@@ -65,7 +68,10 @@ jobs:
       - name: Lint and build distributions
         run: |
           python -m ruff check .
-          python scripts/project.py build --outdir release-assets
+          # Build in this environment so the pinned backend is used.
+          for manifest in packages/*/pyproject.toml; do
+            python -m build --no-isolation --outdir "$PWD/release-assets" "${manifest%/pyproject.toml}"
+          done
           python -m twine check --strict release-assets/*.whl release-assets/*.tar.gz
 
       - name: Install and test the built wheels
