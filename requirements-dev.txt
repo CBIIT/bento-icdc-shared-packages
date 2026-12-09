@@ -1,7 +1,7 @@
 # Tooling only. Application runtime dependencies belong to the individual packages.
 build>=1,<2
 hatchling>=1.27,<2
-packaging>=24,<27
+packaging>=26.0,<27
 pip-audit>=2.9,<3
 pytest>=8,<10
 ruff>=0.9,<1
