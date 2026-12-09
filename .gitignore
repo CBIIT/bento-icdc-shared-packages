@@ -1,0 +1,35 @@
+# Local configuration and data
+.env
+.env.*
+!.env.example
+*.dump
+
+# Python environments and tooling
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Build, release, and audit outputs
+*.egg-info/
+build/
+dist/
+release-assets/
+dependency-audit/
+
+# OS, editor, and log files
+.DS_Store
+__MACOSX/
+Thumbs.db
+.idea/
+*.swp
+*.log
