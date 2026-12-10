@@ -6,3 +6,4 @@ pip-audit>=2.9,<3
 pytest>=8,<10
 ruff>=0.9,<1
 twine>=6,<7
+neo4j>=5.26,<7

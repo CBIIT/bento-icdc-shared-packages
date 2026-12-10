@@ -1,9 +1,9 @@
 # ICDC JBrowse Reference
 
-Collect reference assembly evidence from BAM and VCF headers and index it for
-JBrowse. The package picks a deterministic representative per study and file
-format, preserves the header evidence, and resolves it against a versioned
-reference catalog. A header match does not verify reference sequence identity.
+Resolve BAM and VCF header evidence against a reference catalog and index only
+the mapping summary for JBrowse. The package picks a deterministic representative
+per study and file format; evidence stays in memory. A header match does not verify
+reference sequence identity.
 
 ## Check the package without databases
 
@@ -15,9 +15,9 @@ python -m unittest discover -s packages/icdc-jbrowse-reference/tests -v
 ```
 
 The tests cover representative selection, actual synthetic BAM and VCF files,
-catalog mapping, error documents, and remapping with an in-memory search client.
+catalog mapping, summary-only publication, and error documents with an in-memory search client.
 For the Neo4j and OpenSearch smoke test, see the
-[Docker example](../../examples/jbrowse-reference/README.md).
+[local Docker setup](../../docker/README.md#jbrowse-reference-indexing-optional).
 
 ## Collect from an existing files index
 
@@ -39,21 +39,89 @@ A `type: reference` definition requires an `index_name`. Its optional
 `study_code` can be a string or a list. Supply the deployed reference mapping
 in `mapping` when reusing an existing deployment. Use concrete index names.
 
-Pass `--remap-only` to apply a new catalog to stored evidence with no requests
-to the file service. Refreshes upsert deterministic study/format IDs and retain
-documents for pairs no longer found in the source. The CLI reports per-index
-counts and exits nonzero when any selected header could not be read. Check
-`mapping_status` and `sequence_verified` as well as the assembly name.
+Refreshes upsert deterministic study/format IDs and retain documents for pairs
+no longer found in the source. The CLI reports per-index counts and exits nonzero
+when any selected file could not be inspected. Header evidence is held in memory
+only. `--remap-only`, the Python `remap_only` argument, and
+`reference_remap_only` configuration are retired; rerun collection after catalog changes.
+
+## Reference summary contract
+
+The reference index has `dynamic: strict`. Its six summary fields are explicitly
+mapped as `keyword`:
+
+| Field | Catalog source / meaning |
+| --- | --- |
+| `reference_assembly` | Selected entry's `assembly.name`, or null |
+| `reference_distribution` | Selected entry's `distribution.id`, or null |
+| `reference_id` | Selected catalog entry's `id`, or null |
+| `mapping_status` | `matched`, `unmatched`, `conflict`, or `error` |
+| `browser_support_status` | Entry's explicit `browser_support_status`, or `unknown` |
+| `initial_region` | First mapped BAM alignment / first VCF variant span; catalog fallback or null |
+
+`initial_region` may contain a sequence identifier (for example `chr1:1..1000`);
+sequence dictionaries and raw headers are never persisted. Browser support is
+not inferred from asset presence or catalog verification status. Unmatched headers
+and conflicts have null reference IDs, assemblies and distributions, and `unknown`
+browser support. Their file-derived region can still be saved without claiming an
+assembly. Inspection errors also have null regions.
+
+The loader never guesses an assembly from the catalog's `default_reference` or
+assigns a reference to unmatched records. The `unresolved_references` section of
+the [example catalog](../../examples/jbrowse-reference/references.yml) is for the
+backend or frontend to use at request time; the loader does not use or index it.
+Remove any `reference_overrides` from index definitions and handle verified
+study-specific assignments at request time.
+
+Internal fields `study_code`, normalized `file_format`, and `inspected_file_uuid`
+identify the representative and join group. `status` and optional `error_type`
+provide collection diagnostics. No raw evidence, asset bundles, catalog hashes,
+or sequence-verification fields are published.
+
+Existing evidence-bearing indexes must be replaced with a new empty index and
+rebuilt; changing a mapping cannot remove old fields or old document contents.
+The writer rejects legacy mapping definitions and indexes with out-of-contract
+mapped fields. Point `index_name` at the new index, collect and verify it, then
+switch consumers using the downstream deployment process. No index is deleted
+automatically.
+
+This package publishes one result per `(study_code, file_format)`, not per file.
+Consumers can join the compact summary to files at request time without
+duplicating it across file documents. The join, unresolved-reference handling,
+and presentation are outside this package.
+
+### Initial region and fallback
+
+The reader inspects the representative's header and then the first mapped BAM
+alignment (skipping unmapped records) or first VCF variant. It saves a single
+1-based inclusive location string, such as `chr1:101..150`. BAM spans follow the
+CIGAR's reference-consuming operations; VCF spans use `POS` and the REF allele's
+length, not the structural-variant `END` field.
+
+If there is no mapped alignment or variant, use the matched catalog entry's
+explicit `initial_region` as the default. If that entry has no default, or no
+reference is matched, save null and let consumers select a display fallback.
+No chromosome or assembly is invented. File-derived regions take precedence over
+catalog defaults.
+
+Local and remote files use the same parsers; plain and gzip/BGZF-compressed VCF
+and BGZF BAM are supported without requiring an index. Remote responses close as
+soon as the first usable record is found. Header/dictionary reading and subsequent
+record scanning are bounded to 32 MiB each; malformed/truncated data and scan-limit
+failures are reported as inspection errors, not treated as empty files.
 
 ## Collect directly from Neo4j
 
-Install the `[neo4j]` extra and pass `--from-neo4j`. Set `neo4j_uri`,
-`neo4j_user`, `neo4j_password`, and optionally `neo4j_database` under `Config`.
-Use `NEO4J_PASSWORD` for deployed credentials. Provide a read-only
-`Config.jbrowse.neo4j_query` projecting the four fields above as columns or
-one `opensearch_data` map. Use an account with read privileges only. Reference
-metadata is written directly to the configured OpenSearch target. The Docker
-example includes a query and also exercises the existing files-index path.
+Install the `[neo4j]` extra and run
+[`index_reference.py`](../../examples/jbrowse-reference/index_reference.py).
+It reads `es_config.icdc.yml` and `reference_index.icdc.yml` beside the script.
+Export `NEO4J_PASSWORD`; YAML is not automatically exported into the environment.
+`NEO4J_URI`, `NEO4J_USER`, `OPENSEARCH_URL`, and `FILE_SERVICE_API` override
+the corresponding YAML values. Set both `OPENSEARCH_USER` and
+`OPENSEARCH_PASSWORD` when search authentication is required. The configured
+query must return `uuid`, `study_code`, `file_format`, and `file_name`.
+Use an account with read privileges only. The example passes the rows to
+`index_references(documents=...)`; the CLI reads the files index instead.
 
 ## Use in the Bento loader
 
@@ -74,5 +142,4 @@ CLI uses OpenSearch with optional `OPENSEARCH_USER` and `OPENSEARCH_PASSWORD`.
 For AWS-signed Bento deployments, use the existing Bento client through the
 adapter. Use staging data with the real file service before rolling out, and
 verify that JBrowse can fetch the assembly assets and display a track. The
-reference index contains original evidence, including program header lines that
-may contain internal paths. Apply appropriate index access controls.
+reference index contains only the summary contract above, never original headers.

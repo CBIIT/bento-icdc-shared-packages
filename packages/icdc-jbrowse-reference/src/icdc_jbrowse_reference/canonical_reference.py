@@ -87,6 +87,17 @@ def validate(data):
             raise CatalogError(
                 "jbrowse_assembly_name must be a nonempty string: " + ident
             )
+        for section, key in (("assembly", "name"), ("distribution", "id")):
+            value = ref.get(section, {})
+            if not isinstance(value, dict):
+                raise CatalogError(f"{section} must be an object: {ident}")
+            field = value.get(key)
+            if field is not None and (not isinstance(field, str) or not field.strip()):
+                raise CatalogError(f"{section}.{key} must be a nonempty string: {ident}")
+        for key in ("browser_support_status", "initial_region"):
+            field = ref.get(key)
+            if field is not None and (not isinstance(field, str) or not field.strip()):
+                raise CatalogError(f"{key} must be a nonempty string or null: {ident}")
     if data.get("default_reference") not in ids:
         raise CatalogError("default_reference must identify a catalog reference")
     parents = {ref["id"]: ref.get("base_reference") for ref in refs}
@@ -222,30 +233,19 @@ class Catalog:
             while parent:
                 ids.discard(parent)
                 parent = self.references[parent].get("base_reference")
-        status = "matched" if len(ids) == 1 else "conflict" if ids else "defaulted"
-        ident = self.data["default_reference"]
-        if ids:
-            ident = next(iter(ids)) if len(ids) == 1 else None
+        status = "matched" if len(ids) == 1 else "conflict" if ids else "unmatched"
+        ident = next(iter(ids)) if len(ids) == 1 else None
+        return self.summary(ident, status)
+
+    def summary(self, ident, status):
         ref = self.references.get(ident, {})
-        assets = ref.get("assets", {})
-        compact = []
-        for entry in values:
-            if entry not in compact:
-                compact.append(entry)
         return {
+            "reference_assembly": ref.get("assembly", {}).get("name"),
+            "reference_distribution": ref.get("distribution", {}).get("id"),
             "reference_id": ident,
             "mapping_status": status,
-            "sequence_verified": False,
-            "jbrowse_assembly_name": ref.get("jbrowse_assembly_name", ident),
-            "reference_assets": copy.deepcopy(assets),
-            "asset_status": (
-                "configured" if assets.get("fasta_file") and assets.get("fai_file")
-                else "unavailable"
-            ),
-            "catalog_commit": self.commit,
-            "catalog_sha256": self.digest,
-            "reference_seq_evidence": compact,
-            "matches": matches,
+            "browser_support_status": ref.get("browser_support_status") or "unknown",
+            "initial_region": ref.get("initial_region"),
         }
 
 

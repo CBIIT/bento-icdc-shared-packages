@@ -1,4 +1,4 @@
-"""Collect representative BAM/VCF reference evidence into its own index."""
+"""Publish representative BAM/VCF reference summaries without storing headers."""
 
 import copy
 import logging
@@ -10,7 +10,12 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 
 from .canonical_reference import load_catalog
-from .remote_headers import read_bam_header, read_remote_header, read_vcf_header
+from .remote_headers import (
+    read_bam_metadata,
+    read_header_stream,
+    read_remote_header,
+    read_vcf_metadata,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -149,22 +154,18 @@ def vcf_evidence(header_text, file_uuid):
     return evidence
 
 
-def read_reference_evidence(download_url, file_format, file_uuid):
+def read_reference_metadata(download_url, file_format, file_uuid):
+    """Return transient assembly evidence and one 1-based inclusive record location."""
     if file_format not in ("BAM", "VCF"):
         raise ValueError("Unsupported file format")
-    remote = urlsplit(str(download_url)).scheme in {"http", "https"}
-    if remote:
-        if file_format == "BAM":
-            return bam_evidence(read_remote_header(download_url, read_bam_header), file_uuid)
-        return vcf_evidence(read_remote_header(download_url, read_vcf_header), file_uuid)
-
-    import pysam
-
-    if file_format == "BAM":
-        with pysam.AlignmentFile(download_url, "rb", require_index=False) as bam:
-            return bam_evidence(bam.header.to_dict(), file_uuid)
-    with pysam.VariantFile(download_url, "r") as vcf:
-        return vcf_evidence(str(vcf.header), file_uuid)
+    reader = read_bam_metadata if file_format == "BAM" else read_vcf_metadata
+    if urlsplit(str(download_url)).scheme in {"http", "https"}:
+        header, region = read_remote_header(download_url, reader)
+    else:
+        with open(download_url, "rb") as stream:
+            header, region = read_header_stream(stream, reader)
+    evidence = bam_evidence if file_format == "BAM" else vcf_evidence
+    return evidence(header, file_uuid), region
 
 
 def file_format(doc):
@@ -213,7 +214,9 @@ def build_reference_documents(representatives, resolve_file):
         try:
             location = resolve_file(uuid)
             stage = "header_read"
-            doc["reference_seq_evidence"] = read_reference_evidence(location, fmt, uuid)
+            evidence, region = read_reference_metadata(location, fmt, uuid)
+            doc["reference_seq_evidence"] = evidence
+            doc["initial_region"] = region
             doc["status"] = "collected" if doc["reference_seq_evidence"] else "missing"
         except Exception as exc:
             # Never serialize exception messages: they can contain signed URLs.
@@ -238,32 +241,20 @@ def build_reference_documents(representatives, resolve_file):
 
 
 CANONICAL_PROPERTIES = {
+    "reference_assembly": {"type": "keyword"},
+    "reference_distribution": {"type": "keyword"},
     "reference_id": {"type": "keyword"},
     "mapping_status": {"type": "keyword"},
-    "sequence_verified": {"type": "boolean"},
-    "jbrowse_assembly_name": {"type": "keyword"},
-    "asset_status": {"type": "keyword"},
-    "catalog_commit": {"type": "keyword"},
-    "catalog_sha256": {"type": "keyword"},
-    "inspected_file_uuid": {"type": "keyword"},
-    "reference_assets": {
-        "type": "object", "properties": {
-            "fasta_file": {"type": "keyword"},
-            "fai_file": {"type": "keyword"},
-            "gzi_file": {"type": "keyword"},
-        },
-    },
+    "browser_support_status": {"type": "keyword"},
+    "initial_region": {"type": "keyword"},
 }
 
 
 def canonical_fields(doc, catalog):
-    result = catalog.map_evidence(doc.get("reference_seq_evidence") or [])
-    # Preserve original raw evidence; map only adds separate canonical fields.
-    fields = {key: result[key] for key in CANONICAL_PROPERTIES if key in result}
     if doc.get("status") == "error":
-        # Access failures do not establish that a default assembly is suitable.
-        fields.update(reference_id=None, mapping_status="error", jbrowse_assembly_name=None,
-                      reference_assets={}, asset_status="unavailable")
+        return catalog.summary(None, "error")
+    fields = catalog.map_evidence(doc.get("reference_seq_evidence") or [])
+    fields["initial_region"] = doc.get("initial_region") or fields["initial_region"]
     return fields
 
 
@@ -274,13 +265,7 @@ REFERENCE_PROPERTIES = {
     "file_format": {"type": "keyword"},
     "status": {"type": "keyword"},
     "error_type": {"type": "keyword"},
-    "reference_seq_evidence": {
-        "type": "object",
-        "properties": {
-            name: {"type": "keyword", "ignore_above": 2048}
-            for name in ("source_file_uuid", "source", "key", "value")
-        },
-    },
+    "inspected_file_uuid": {"type": "keyword"},
 }
 
 
@@ -317,20 +302,31 @@ def _ensure_mapping(client, target, mapping):
             # Both supported client families expose the server error code here.
             if getattr(exc, "error", None) != "resource_already_exists_exception":
                 raise
+    for existing in client.indices.get_mapping(index=target).values():
+        properties = existing["mappings"].get("properties", {})
+        if set(properties) - set(mapping["properties"]):
+            raise ValueError(
+                "Reference index contains fields outside the summary contract; "
+                "use a new empty index and rebuild it"
+            )
     client.indices.put_mapping(index=target, body=mapping)
 
 
 def index_references(
     client, definition, *, catalog_location, file_service_api=None, resolve_file=None,
-    documents=None, remap_only=False,
+    documents=None,
 ):
-    """Collect references from a files index or supplied rows, or remap stored evidence."""
-    if not remap_only:
-        if resolve_file is not None and file_service_api is not None:
-            raise ValueError("Provide either resolve_file or file_service_api")
-        if resolve_file is None:
-            endpoint = _require_file_service_api(file_service_api)
-            resolve_file = partial(get_file_download_url, endpoint=endpoint)
+    """Collect summaries from a files index or supplied rows; keep evidence in memory."""
+    if definition.get("reference_overrides", []) != []:
+        raise ValueError(
+            "reference_overrides is retired; remove it from the index definition "
+            "and resolve reference overrides at request time"
+        )
+    if resolve_file is not None and file_service_api is not None:
+        raise ValueError("Provide either resolve_file or file_service_api")
+    if resolve_file is None:
+        endpoint = _require_file_service_api(file_service_api)
+        resolve_file = partial(get_file_download_url, endpoint=endpoint)
     if not catalog_location:
         raise ValueError("Configure Config.jbrowse.reference_catalog_file or reference_catalog_url")
     catalog = load_catalog(catalog_location)
@@ -338,56 +334,36 @@ def index_references(
     source = definition.get("source_index", "files")
     if target == source:
         raise ValueError("Reference target and files source indexes must differ")
-    mapping = {"properties": copy.deepcopy({
-        **REFERENCE_PROPERTIES, **definition.get("mapping", {}), **CANONICAL_PROPERTIES,
-    })}
+    properties = {**REFERENCE_PROPERTIES, **CANONICAL_PROPERTIES}
+    for key, value in definition.get("mapping", {}).items():
+        if key not in properties or value != properties[key]:
+            raise ValueError(f"Unsupported reference summary mapping: {key}")
+    mapping = {"dynamic": "strict", "properties": copy.deepcopy(properties)}
 
-    if remap_only:
-        if not client.indices.exists(index=target):
-            raise ValueError("Reference index is missing; collect header evidence first")
-        client.indices.refresh(index=target)
-        query = {"query": {"match_all": {}}, "seq_no_primary_term": True}
-        with closing(scan_index(client, target, query)) as hits:
-            updates = [
-                (hit, canonical_fields(hit["_source"], catalog)) for hit in hits
-            ]
-        client.indices.put_mapping(index=target, body=mapping)
-        counts = dict.fromkeys(("matched", "defaulted", "conflict", "error"), 0)
-        for hit, fields in updates:
-            client.index(
-                index=target,
-                id=hit["_id"],
-                body={**hit["_source"], **fields},
-                params={
-                    "if_seq_no": hit["_seq_no"],
-                    "if_primary_term": hit["_primary_term"],
-                },
-            )
-            counts[fields["mapping_status"]] += 1
+    if documents is None:
+        if not client.indices.exists(index=source):
+            raise ValueError("Source files index is missing; load it first")
+        client.indices.refresh(index=source)
+        query = {"query": {"term": {"type": "file"}}, "_source": list(FILE_FIELDS)}
+        with closing(scan_index(client, source, query)) as hits:
+            representatives = select_representatives(hit["_source"] for hit in hits)
     else:
-        if documents is None:
-            if not client.indices.exists(index=source):
-                raise ValueError("Source files index is missing; load it first")
-            client.indices.refresh(index=source)
-            query = {"query": {"term": {"type": "file"}}, "_source": list(FILE_FIELDS)}
-            with closing(scan_index(client, source, query)) as hits:
-                representatives = select_representatives(hit["_source"] for hit in hits)
-        else:
-            representatives = select_representatives(documents)
-        if not representatives:
-            raise ValueError("No BAM/VCF representatives found in file metadata")
+        representatives = select_representatives(documents)
+    if not representatives:
+        raise ValueError("No BAM/VCF representatives found in file metadata")
 
-        _ensure_mapping(client, target, mapping)
-        counts = dict.fromkeys(("collected", "missing", "error"), 0)
-        for doc_id, doc in build_reference_documents(representatives, resolve_file):
-            doc.update(canonical_fields(doc, catalog))
-            client.index(index=target, id=doc_id, body=doc)
-            counts[doc["status"]] += 1
+    _ensure_mapping(client, target, mapping)
+    counts = dict.fromkeys(("collected", "missing", "error"), 0)
+    for doc_id, doc in build_reference_documents(representatives, resolve_file):
+        doc.update(canonical_fields(doc, catalog))
+        summary = {key: value for key, value in doc.items() if key in properties}
+        client.index(index=target, id=doc_id, body=summary)
+        counts[doc["status"]] += 1
     client.indices.refresh(index=target)
     return counts
 
 
-def load_reference_index(loader, definition, endpoint, catalog_location=None, remap_only=False):
+def load_reference_index(loader, definition, endpoint, catalog_location=None):
     """Bento adapter preserving the original ESLoader call signature."""
     return index_references(
         loader.es_client,
@@ -397,5 +373,4 @@ def load_reference_index(loader, definition, endpoint, catalog_location=None, re
             or definition.get("catalog_file") or definition.get("catalog_url")
         ),
         file_service_api=endpoint,
-        remap_only=remap_only,
     )

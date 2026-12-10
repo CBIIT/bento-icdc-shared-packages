@@ -43,9 +43,11 @@ def catalog_path(location, directory):
     return location
 
 
-def run(config_path, definitions_path, *, catalog=None, remap_only=False, resolve_file=None):
-    """Read reference candidates from the files index or remap stored evidence."""
+def run(config_path, definitions_path, *, catalog=None, resolve_file=None):
+    """Read reference candidates from the files index."""
     config = read_yaml(config_path, "Config", dict)
+    if config.get("reference_remap_only"):
+        raise ValueError("reference_remap_only is retired; rerun header collection")
     entries = read_yaml(definitions_path, "Indices", list)
     if any(not isinstance(entry, dict) for entry in entries):
         raise ValueError("Each entry under Indices must be a mapping")
@@ -53,9 +55,8 @@ def run(config_path, definitions_path, *, catalog=None, remap_only=False, resolv
     if not definitions:
         raise ValueError("No type: reference index definitions found")
 
-    remap_only = remap_only or config.get("reference_remap_only", False)
     file_service_api = None
-    if not remap_only and resolve_file is None:
+    if resolve_file is None:
         file_service_api = resolve_file_service_api(config)
     configured_catalog = (
         catalog_path(catalog, Path.cwd()) if catalog else
@@ -73,7 +74,7 @@ def run(config_path, definitions_path, *, catalog=None, remap_only=False, resolv
             )
             counts = index_references(
                 client, definition, catalog_location=location, file_service_api=file_service_api,
-                resolve_file=resolve_file, remap_only=remap_only,
+                resolve_file=resolve_file,
             )
             summaries[definition["index_name"]] = counts
     return summaries
@@ -84,14 +85,12 @@ def main():
     parser.add_argument("config_file", type=Path)
     parser.add_argument("--definitions", type=Path, default=Path("reference_index.yml"))
     parser.add_argument("--catalog", help="Override the reference catalog path or raw GitHub URL")
-    parser.add_argument("--remap-only", action="store_true", help="Remap stored header evidence")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     logging.getLogger("opensearch").setLevel(logging.WARNING)
     try:
         summary = run(
             args.config_file, args.definitions, catalog=args.catalog,
-            remap_only=args.remap_only,
         )
     except (KeyError, OSError, ValueError, yaml.YAMLError) as error:
         parser.exit(1, f"{error}\n")

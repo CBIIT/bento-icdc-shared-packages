@@ -31,6 +31,9 @@ python -m ruff check .
 On Windows, activate with `.venv\Scripts\activate` and use
 `python scripts/project.py install` for editable installs.
 
+For a local Neo4j database restored from a dump, plus optional OpenSearch and
+JBrowse reference indexing, see [Local development with Docker](docker/README.md).
+
 ## Share and update dependencies
 
 Declare each package's direct runtime requirements in its

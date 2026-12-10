@@ -9,8 +9,7 @@
 !packages/icdc-jbrowse-reference/src/**
 !examples/
 !examples/jbrowse-reference/
-!examples/jbrowse-reference/smoke.py
-!examples/jbrowse-reference/es_config.yml
+!examples/jbrowse-reference/index_reference.py
 !examples/jbrowse-reference/reference_index.yml
 !examples/jbrowse-reference/references.yml
 !examples/jbrowse-reference/es_config.icdc.yml

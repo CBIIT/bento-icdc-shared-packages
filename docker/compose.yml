@@ -1,0 +1,110 @@
+name: bento-icdc-local
+
+x-neo4j-image: &neo4j-image neo4j:5.26-community
+
+x-restore-environment: &restore-environment
+  RESTORE_FORCE: "${NEO4J_FORCE_RESTORE:-false}"
+  RESTORE_DUMP_LABEL: "${NEO4J_DUMP:-./neo4j/dumps/neo-4-j-neo4j-Jul-28-2026-15-50-50.dump}"
+
+x-dump-mount: &dump-mount
+  type: bind
+  source: "${NEO4J_DUMP:-./neo4j/dumps/neo-4-j-neo4j-Jul-28-2026-15-50-50.dump}"
+  target: /backups/neo4j.dump
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  # One-shot services that load the selected dump before Neo4j starts.
+  neo4j-legacy-upgrade:
+    image: neo4j:4.4-community
+    entrypoint: ["bash", "/scripts/upgrade-legacy.sh"]
+    environment: *restore-environment
+    volumes:
+      - neo4j-data:/target:ro
+      - neo4j-upgraded-dump:/upgraded
+      - ./neo4j/upgrade-legacy.sh:/scripts/upgrade-legacy.sh:ro
+      - *dump-mount
+
+  neo4j-restore:
+    image: *neo4j-image
+    command: ["bash", "/scripts/restore.sh"]
+    environment: *restore-environment
+    volumes:
+      - neo4j-data:/data
+      - neo4j-upgraded-dump:/upgraded
+      - ./neo4j/restore.sh:/scripts/restore.sh:ro
+      - *dump-mount
+    depends_on:
+      neo4j-legacy-upgrade:
+        condition: service_completed_successfully
+
+  neo4j:
+    image: *neo4j-image
+    ports:
+      - "127.0.0.1:${NEO4J_HTTP_PORT:-7475}:7474"
+      - "127.0.0.1:${NEO4J_BOLT_PORT:-7688}:7687"
+    environment:
+      NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD:-demo-password}"
+    volumes:
+      - neo4j-data:/data
+    depends_on:
+      neo4j-restore:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'cypher-shell -u neo4j -p "$${NEO4J_AUTH#*/}" "RETURN 1"'
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  opensearch:
+    image: opensearchproject/opensearch:2.19.4
+    profiles: [jbrowse]
+    environment:
+      discovery.type: single-node
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "127.0.0.1:${OPENSEARCH_PORT:-9202}:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=3s'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  opensearch-dashboards:
+    image: opensearchproject/opensearch-dashboards:2.19.4
+    profiles: [jbrowse]
+    environment:
+      OPENSEARCH_HOSTS: '["http://opensearch:9200"]'
+      DISABLE_SECURITY_DASHBOARDS_PLUGIN: "true"
+    ports:
+      - "127.0.0.1:${OPENSEARCH_DASHBOARDS_PORT:-5602}:5601"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+
+  loader:
+    profiles: [jbrowse]
+    build:
+      context: ..
+      dockerfile: docker/jbrowse-reference.Dockerfile
+    environment:
+      NEO4J_PASSWORD: "${NEO4J_PASSWORD:-demo-password}"
+      OPENSEARCH_USER: "${OPENSEARCH_USER:-}"
+      OPENSEARCH_PASSWORD: "${OPENSEARCH_PASSWORD:-}"
+      FILE_SERVICE_API: "${FILE_SERVICE_API:-}"
+    depends_on:
+      neo4j:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+    command: ["python", "index_reference.py"]
+
+volumes:
+  neo4j-data:
+  neo4j-upgraded-dump:
