@@ -129,11 +129,14 @@ class ReferenceTests(unittest.TestCase):
                     SimpleNamespace(es_client=client), config, "https://example.invalid/", path
                 )
                 self.assertEqual(result, {"collected": 1, "missing": 0, "error": 0})
-                read.assert_called_once_with("fixture.bam", "BAM", "01")
+                self.assertEqual(
+                    [call.args for call in read.call_args_list],
+                    [("fixture.bam", "BAM", "01"), ("fixture.bam", "BAM", "02")],
+                )
             doc = client.indices.docs["reference"]["Study%20%2F%20A:BAM"]
             self.assertEqual(doc, {
                 "study_code": "Study / A", "file_format": "BAM", "status": "collected",
-                "inspected_file_uuid": "01", "reference_id": "demo",
+                "inspected_file_uuid": ["01", "02"], "reference_id": "demo",
                 "reference_assembly": "DemoAssembly",
                 "reference_distribution": "demo-distribution", "mapping_status": "matched",
                 "browser_support_status": "supported", "initial_region": "chrDemo:1..20",
@@ -156,7 +159,7 @@ unresolved_references:
             doc = client.indices.docs["reference"]["Study%20%2F%20A:BAM"]
             self.assertEqual(doc, {
                 "study_code": "Study / A", "file_format": "BAM", "status": "missing",
-                "inspected_file_uuid": "01", "reference_id": None,
+                "inspected_file_uuid": ["01", "02"], "reference_id": None,
                 "reference_assembly": None, "reference_distribution": None,
                 "mapping_status": "unmatched", "browser_support_status": "unknown",
                 "initial_region": None,
@@ -256,6 +259,33 @@ unresolved_references:
                     set(doc), set(definition["mapping"]) - {"error_type"},
                 )
                 self.assertNotIn("/private/path", str(doc))
+
+    def test_catalog_manifest_resolves_pinned_catalog_url(self):
+        from icdc_jbrowse_reference import canonical_reference
+
+        manifest = "https://raw.githubusercontent.com/CBIIT/repo/main/catalog/current.yml"
+        pinned = (
+            "https://raw.githubusercontent.com/CBIIT/repo/" + "a" * 40
+            + "/catalog/references-v1.0.0.yml"
+        )
+        config = {"jbrowse": {
+            "reference_catalog_manifest_url": manifest,
+            "reference_catalog_url": "https://raw.githubusercontent.com/CBIIT/repo/main/old.yml",
+        }}
+        with patch.object(canonical_reference, "urlopen", return_value=BytesIO(
+            f"catalog_release: v1.0.0\ncatalog_url: {pinned}\n".encode()
+        )) as request:
+            self.assertEqual(loader.resolve_reference_catalog(config), pinned)
+        request.assert_called_once_with(manifest, timeout=30)
+        unpinned = pinned.replace("a" * 40, "main")
+        for body in (
+            f"catalog_url: {pinned}\n",
+            f"catalog_release: v1.0.0\ncatalog_url: {unpinned}\n",
+        ):
+            with self.subTest(body=body), patch.object(
+                canonical_reference, "urlopen", return_value=BytesIO(body.encode()),
+            ), self.assertRaises(CatalogError):
+                loader.resolve_reference_catalog(config)
 
     def test_cli_reads_candidates_from_the_files_index(self):
         client = SearchClient()
@@ -457,3 +487,63 @@ unresolved_references:
             self.assertEqual(doc["status"], "error")
             self.assertEqual(doc["error_type"], "ValueError")
             self.assertIn("stage=header_read", str(logs.output))
+
+    def test_samples_configured_files_per_study_and_format(self):
+        documents = [
+            {"uuid": f"{index:02}", "study_code": ["A", "B"], "file_format": "BAM"}
+            for index in range(7)
+        ] + [
+            {"uuid": "00", "study_code": "A", "file_format": "BAM"},
+            {"uuid": "v1", "study_code": "A", "file_name": "x.vcf.gz"},
+        ]
+        selected = loader.select_representatives(documents, 5)
+        self.assertEqual(selected[("A", "BAM")], ["00", "01", "02", "03", "04"])
+        self.assertEqual(selected[("B", "BAM")], ["00", "01", "02", "03", "04"])
+        self.assertEqual(selected[("A", "VCF")], ["v1"])
+        self.assertEqual(loader.select_representatives(documents, 2)[("A", "BAM")], ["00", "01"])
+        data = yaml.safe_load(CATALOG)
+        self.assertEqual(Catalog(data).files_per_study_format, 5)
+        self.assertEqual(Catalog({**data, "files_per_study_format": 2}).files_per_study_format, 2)
+        for invalid in (0, -1, True, "5", 1.5):
+            with self.subTest(invalid=invalid), self.assertRaises(CatalogError):
+                Catalog({**data, "files_per_study_format": invalid})
+
+    def test_combines_sampled_files_into_one_summary(self):
+        catalog = Catalog(yaml.safe_load(CATALOG))
+        results = {
+            "01": RuntimeError("unreachable"),
+            "02": ([], "chrDemo:5..9"),
+            "03": ([{"key": "AS", "value": "DemoRef1"}], "chrDemo:50..60"),
+            "04": ([{"key": "AS", "value": "OtherRef2"}], None),
+        }
+
+        def read(_, fmt, uuid):
+            if isinstance(results[uuid], Exception):
+                raise results[uuid]
+            return results[uuid]
+
+        def summarize(uuids):
+            with patch.object(loader, "read_reference_metadata", side_effect=read):
+                _, doc = next(loader.build_reference_documents(
+                    {("DEMO", "BAM"): uuids}, lambda uuid: uuid,
+                ))
+            return {**doc, **loader.canonical_fields(doc, catalog)}
+
+        with self.assertLogs(loader.logger, level="WARNING"):
+            partial = summarize(["01", "02", "03"])
+        self.assertEqual(partial["status"], "collected")
+        self.assertEqual(partial["error_type"], "RuntimeError")
+        self.assertEqual(partial["inspected_file_uuid"], ["01", "02", "03"])
+        self.assertEqual(partial["mapping_status"], "matched")
+        self.assertEqual(partial["reference_id"], "demo")
+        self.assertEqual(partial["initial_region"], "chrDemo:5..9")
+
+        conflict = summarize(["03", "04"])
+        self.assertEqual(conflict["mapping_status"], "conflict")
+        self.assertIsNone(conflict["reference_id"])
+        self.assertNotIn("error_type", conflict)
+
+        with self.assertLogs(loader.logger, level="WARNING"):
+            failed = summarize(["01"])
+        self.assertEqual(failed["status"], "error")
+        self.assertEqual(failed["mapping_status"], "error")

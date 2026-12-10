@@ -98,6 +98,9 @@ def validate(data):
             field = ref.get(key)
             if field is not None and (not isinstance(field, str) or not field.strip()):
                 raise CatalogError(f"{key} must be a nonempty string or null: {ident}")
+    limit = data.get("files_per_study_format", 5)
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise CatalogError("files_per_study_format must be a positive integer")
     if data.get("default_reference") not in ids:
         raise CatalogError("default_reference must identify a catalog reference")
     parents = {ref["id"]: ref.get("base_reference") for ref in refs}
@@ -197,6 +200,7 @@ class Catalog:
     def __init__(self, data, commit=None, digest=None):
         self.data = copy.deepcopy(validate(data))
         self.references = {item["id"]: item for item in self.data["references"]}
+        self.files_per_study_format = self.data.get("files_per_study_format", 5)
         self.commit = commit
         self.digest = digest or hashlib.sha256(
             yaml.safe_dump(data, sort_keys=True).encode()
@@ -249,29 +253,53 @@ class Catalog:
         }
 
 
+def _raw_github_ref(location):
+    parts = urlsplit(str(location))
+    path = parts.path.strip("/").split("/")
+    if parts.scheme != "https" or parts.netloc != "raw.githubusercontent.com" or len(path) < 4:
+        raise CatalogError("Use a raw.githubusercontent.com catalog URL")
+    if parts.query or parts.fragment:
+        raise CatalogError("Use the public token-free URL without query parameters")
+    if path[2:4] == ["refs", "heads"]:
+        if len(path) < 6:
+            raise CatalogError("Raw URL is missing branch or file path")
+        ref = path[4]
+    else:
+        ref = path[2]
+    if not ref:
+        raise CatalogError("Catalog URL must include a branch or commit SHA")
+    return ref.lower() if re.fullmatch(r"[0-9a-fA-F]{40}", ref) else None
+
+
+def _read_raw_github(location):
+    with urlopen(str(location), timeout=30) as response:
+        raw = response.read(2_000_001)
+    if len(raw) > 2_000_000:
+        raise CatalogError("Catalog exceeds 2 MB")
+    return raw
+
+
+def resolve_catalog_manifest(location):
+    """Return the commit-pinned catalog URL named by a stable manifest URL."""
+    _raw_github_ref(location)
+    manifest = yaml.safe_load(_read_raw_github(location).decode("utf-8"))
+    if not isinstance(manifest, dict):
+        raise CatalogError("Catalog manifest must be a mapping")
+    release = manifest.get("catalog_release")
+    url = manifest.get("catalog_url")
+    if not isinstance(release, str) or not release.strip():
+        raise CatalogError("Catalog manifest requires catalog_release")
+    if not isinstance(url, str) or _raw_github_ref(url) is None:
+        raise CatalogError("Catalog manifest catalog_url must be pinned to a full commit SHA")
+    return url
+
+
 def load_catalog(location, commit=None):
     if str(location).startswith("https://"):
-        parts = urlsplit(str(location))
-        path = parts.path.strip("/").split("/")
-        if parts.netloc != "raw.githubusercontent.com" or len(path) < 4:
-            raise CatalogError("Use a raw.githubusercontent.com catalog URL")
-        if parts.query or parts.fragment:
-            raise CatalogError("Use the public token-free URL without query parameters")
-        if path[2:4] == ["refs", "heads"]:
-            if len(path) < 6:
-                raise CatalogError("Raw URL is missing branch or file path")
-            ref = path[4]
-        else:
-            ref = path[2]
-        pinned = ref.lower() if re.fullmatch(r"[0-9a-fA-F]{40}", ref) else None
-        if not ref:
-            raise CatalogError("Catalog URL must include a branch or commit SHA")
+        pinned = _raw_github_ref(location)
         if commit and (pinned is None or commit.lower() != pinned):
             raise CatalogError("catalog commit disagrees with URL")
-        with urlopen(str(location), timeout=30) as response:
-            raw = response.read(2_000_001)
-        if len(raw) > 2_000_000:
-            raise CatalogError("Catalog exceeds 2 MB")
+        raw = _read_raw_github(location)
         commit = pinned
     else:
         raw = Path(location).read_bytes()

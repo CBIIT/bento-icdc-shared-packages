@@ -1,6 +1,7 @@
 catalog_version: 1
 catalog_release: v1.0.0
 default_reference: CanFam3.1
+files_per_study_format: 5
 
 references:
   - id: CanFam3.1

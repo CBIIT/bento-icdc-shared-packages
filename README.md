@@ -31,8 +31,11 @@ python -m ruff check .
 On Windows, activate with `.venv\Scripts\activate` and use
 `python scripts/project.py install` for editable installs.
 
-For a local Neo4j database restored from a dump, plus optional OpenSearch and
-JBrowse reference indexing, see [Local development with Docker](docker/README.md).
+For a local Neo4j database restored from a dump, plus optional OpenSearch,
+JBrowse reference indexing, and the backend with automatic OpenSearch loading,
+see [Local development with Docker](docker/README.md). The backend is a Git
+submodule; clone with `--recurse-submodules`, or run
+`git submodule update --init --recursive` in an existing clone.
 
 ## Share and update dependencies
 

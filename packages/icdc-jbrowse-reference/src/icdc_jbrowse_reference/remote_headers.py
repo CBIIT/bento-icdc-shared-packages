@@ -1,4 +1,23 @@
-"""Read BAM/VCF headers and the first viewable record over HTTP(S)."""
+"""Stream BAM and VCF headers over HTTP(S) for JBrowse reference indexing.
+
+The readers handle gzip and BGZF compression. When an initial browsing region
+is requested, they use the first mapped BAM alignment or the first VCF record.
+Regions use 1-based, inclusive coordinates in the form ``contig:start..end``.
+BAM uses the CIGAR span on the reference, and VCF uses the REF allele length.
+
+The limits apply to bytes after decompression:
+
+- MAX_HEADER_BYTES is 32 MiB. It caps the VCF header through the ``#CHROM``
+  line. For BAM, the header text and binary reference dictionary each have
+  a separate 32 MiB limit.
+- MAX_RECORD_BYTES is 32 MiB. For BAM, it caps the total bytes scanned while
+  looking for the first mapped alignment, including any unmapped records
+  skipped along the way. For VCF, it caps the first data line.
+
+Metadata readers return the header and the region. If the file ends before
+a usable record is found, the region is ``None``. Exceeding a limit raises
+``ValueError``.
+"""
 
 from gzip import GzipFile
 from io import BufferedReader
@@ -9,12 +28,22 @@ MAX_RECORD_BYTES = 32 * 1024 * 1024
 
 
 def read_remote_header(url, read_header):
+    """Open a remote file and return the result of the supplied reader.
+
+    Request the file without HTTP-level compression so the reader sees the
+    file's original bytes. Close the connection when the reader returns.
+    """
     request = Request(url, headers={"Accept-Encoding": "identity"})
     with urlopen(request, timeout=30) as response, BufferedReader(response) as raw:
         return read_header_stream(raw, read_header)
 
 
 def read_header_stream(raw, reader):
+    """Pass a plain or gzip-compressed byte stream to the supplied reader.
+
+    Peek at the first two bytes without consuming them. GzipFile handles
+    concatenated gzip members, including the blocks used by BGZF.
+    """
     if raw.peek(2).startswith(b"\x1f\x8b"):
         # BGZF is a series of gzip members; stop after the requested metadata.
         with GzipFile(fileobj=raw) as stream:
@@ -23,6 +52,12 @@ def read_header_stream(raw, reader):
 
 
 def read_bam_header(stream):
+    """Read the reference, program, and comment entries from a BAM text header.
+
+    Check the BAM signature and the declared text length before reading the
+    header. Return the ``SQ``, ``PG``, and ``CO`` entries and leave the stream
+    positioned at the binary reference dictionary.
+    """
     if stream.read(4) != b"BAM\x01":
         raise ValueError("Expected a BAM header")
     encoded_length = stream.read(4)
@@ -51,6 +86,12 @@ def read_bam_header(stream):
 
 
 def read_vcf_header(stream):
+    """Return the reference and contig declarations from a VCF header.
+
+    Check the file-format declaration and read through the ``#CHROM`` line
+    within the header size limit. Keep only ``##reference`` and ``##contig``
+    lines, leaving the stream positioned at the first variant record.
+    """
     first_line = stream.readline(MAX_HEADER_BYTES + 1)
     if not first_line.startswith(b"##fileformat=VCFv"):
         raise ValueError("Expected a VCF header")
@@ -78,6 +119,20 @@ def _read_exact(stream, length):
 
 
 def read_bam_metadata(stream):
+    """Read a BAM header and find the first mapped alignment for JBrowse.
+
+    The stream must provide decompressed BAM bytes positioned at the start of
+    the file. After reading the text header, read the binary reference dictionary
+    so an alignment's numeric reference ID can be translated to a contig name.
+
+    Scan alignment records in file order, skipping unmapped reads. Use the first
+    mapped alignment's start and reference-consuming CIGAR operations to calculate
+    a 1-based, inclusive region such as ``chr1:101..150``.
+
+    Return ``(header, region)``, or ``(header, None)`` if the stream ends before a
+    mapped alignment is found. Invalid or truncated BAM data and reads that exceed
+    the configured size limits raise ``ValueError``.
+    """
     header = read_bam_header(stream)
     reference_count = int.from_bytes(_read_exact(stream, 4), "little", signed=True)
     if not 0 <= reference_count <= MAX_HEADER_BYTES // 9:

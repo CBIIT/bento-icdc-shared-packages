@@ -1,4 +1,10 @@
-"""Publish representative BAM/VCF reference summaries without storing headers."""
+"""Publish a reference summary for one BAM or VCF per study and format.
+
+Candidate file metadata comes from the files index or from the calling app.
+Header evidence stays in memory while the catalog resolves the reference.
+OpenSearch receives the summary fields, including an initial browser region
+when one is available.
+"""
 
 import copy
 import logging
@@ -9,7 +15,7 @@ from functools import partial
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 
-from .canonical_reference import load_catalog
+from .canonical_reference import load_catalog, resolve_catalog_manifest
 from .remote_headers import (
     read_bam_metadata,
     read_header_stream,
@@ -44,14 +50,16 @@ def resolve_file_service_api(config):
 
 
 def resolve_reference_catalog(config):
-    """Prefer JBrowse catalog settings, retaining support for flat configs."""
+    """Return a local catalog file or the catalog URL named by the configured manifest."""
     jbrowse = config.get("jbrowse") or {}
-    return (
-        jbrowse.get("reference_catalog_file")
-        or jbrowse.get("reference_catalog_url")
-        or config.get("reference_catalog_file")
-        or config.get("reference_catalog_url")
-    )
+    for settings in (jbrowse, config):
+        if settings.get("reference_catalog_file"):
+            return settings["reference_catalog_file"]
+        if settings.get("reference_catalog_manifest_url"):
+            return resolve_catalog_manifest(settings["reference_catalog_manifest_url"])
+        if settings.get("reference_catalog_url"):
+            return settings["reference_catalog_url"]
+    return None
 
 
 def get_file_download_url(file_uuid, endpoint):
@@ -167,7 +175,6 @@ def read_reference_metadata(download_url, file_format, file_uuid):
     evidence = bam_evidence if file_format == "BAM" else vcf_evidence
     return evidence(header, file_uuid), region
 
-
 def file_format(doc):
     name = str(doc.get("file_name") or "").lower()
     if name.endswith((".bai", ".csi", ".tbi")):
@@ -180,8 +187,8 @@ def file_format(doc):
     return None
 
 
-def select_representatives(documents):
-    """Choose a stable UUID per (study, format), ignoring duplicate file rows."""
+def select_representatives(documents, limit=5):
+    """Choose up to ``limit`` stable, distinct UUIDs per (study, format)."""
     selected = {}
     for doc in documents:
         fmt = file_format(doc)
@@ -196,47 +203,57 @@ def select_representatives(documents):
         for study in studies:
             if not isinstance(study, str) or not study.strip():
                 continue
-            key = (study, fmt)
-            if key not in selected or str(uuid) < selected[key]:
-                selected[key] = str(uuid)
-    return selected
+            selected.setdefault((study, fmt), set()).add(str(uuid))
+    return {key: sorted(uuids)[:limit] for key, uuids in selected.items()}
 
 
 def build_reference_documents(representatives, resolve_file):
-    for (study, fmt), uuid in sorted(representatives.items()):
+    """Combine the sampled files of each (study, format) into one summary input."""
+    for (study, fmt), uuids in sorted(representatives.items()):
+        if isinstance(uuids, str):
+            uuids = [uuids]
         doc = {
             "study_code": study,
             "file_format": fmt,
             "reference_seq_evidence": [],
-            "inspected_file_uuid": uuid,
+            "inspected_file_uuid": list(uuids),
+            "initial_region": None,
         }
-        stage = "file_service"
-        try:
-            location = resolve_file(uuid)
-            stage = "header_read"
-            evidence, region = read_reference_metadata(location, fmt, uuid)
-            doc["reference_seq_evidence"] = evidence
-            doc["initial_region"] = region
-            doc["status"] = "collected" if doc["reference_seq_evidence"] else "missing"
-        except Exception as exc:
-            # Never serialize exception messages: they can contain signed URLs.
+        errors = []
+        for uuid in uuids:
+            stage = "file_service"
+            try:
+                location = resolve_file(uuid)
+                stage = "header_read"
+                evidence, region = read_reference_metadata(location, fmt, uuid)
+            except Exception as exc:
+                # Never serialize exception messages: they can contain signed URLs.
+                errors.append(type(exc).__name__)
+                if isinstance(exc, HTTPError):
+                    http_status = exc.code
+                    exc.close()
+                else:
+                    http_status = getattr(getattr(exc, "response", None), "status_code", None)
+                logger.warning(
+                    "Reference inspection failed: study=%s format=%s UUID=%s stage=%s "
+                    "error=%s http_status=%s",
+                    study, fmt, uuid, stage, type(exc).__name__,
+                    http_status if isinstance(http_status, int) else "-",
+                )
+                continue
+            doc["reference_seq_evidence"].extend(evidence)
+            doc["initial_region"] = doc["initial_region"] or region
+        if len(errors) == len(uuids):
             doc["status"] = "error"
-            doc["error_type"] = type(exc).__name__
-            if isinstance(exc, HTTPError):
-                http_status = exc.code
-                exc.close()
-            else:
-                http_status = getattr(getattr(exc, "response", None), "status_code", None)
-            logger.warning(
-                "Reference inspection failed: study=%s format=%s UUID=%s stage=%s "
-                "error=%s http_status=%s",
-                study, fmt, uuid, stage, type(exc).__name__,
-                http_status if isinstance(http_status, int) else "-",
-            )
         else:
-            logger.info(
-                "Reference inspection: study=%s format=%s status=%s", study, fmt, doc["status"]
-            )
+            doc["status"] = "collected" if doc["reference_seq_evidence"] else "missing"
+        if errors:
+            # Partial failures still publish a summary from the readable files.
+            doc["error_type"] = errors[0]
+        logger.info(
+            "Reference inspection: study=%s format=%s files=%d failed=%d status=%s",
+            study, fmt, len(uuids), len(errors), doc["status"],
+        )
         yield quote(study, safe="") + ":" + fmt, doc
 
 
@@ -330,6 +347,7 @@ def index_references(
     if not catalog_location:
         raise ValueError("Configure Config.jbrowse.reference_catalog_file or reference_catalog_url")
     catalog = load_catalog(catalog_location)
+    limit = catalog.files_per_study_format
     target = definition["index_name"]
     source = definition.get("source_index", "files")
     if target == source:
@@ -346,9 +364,9 @@ def index_references(
         client.indices.refresh(index=source)
         query = {"query": {"term": {"type": "file"}}, "_source": list(FILE_FIELDS)}
         with closing(scan_index(client, source, query)) as hits:
-            representatives = select_representatives(hit["_source"] for hit in hits)
+            representatives = select_representatives((hit["_source"] for hit in hits), limit)
     else:
-        representatives = select_representatives(documents)
+        representatives = select_representatives(documents, limit)
     if not representatives:
         raise ValueError("No BAM/VCF representatives found in file metadata")
 

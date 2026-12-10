@@ -1,43 +1,24 @@
 name: bento-icdc-local
 
-x-neo4j-image: &neo4j-image neo4j:5.26-community
-
-x-restore-environment: &restore-environment
-  RESTORE_FORCE: "${NEO4J_FORCE_RESTORE:-false}"
-  RESTORE_DUMP_LABEL: "${NEO4J_DUMP:-./neo4j/dumps/neo-4-j-neo4j-Jul-28-2026-15-50-50.dump}"
-
-x-dump-mount: &dump-mount
-  type: bind
-  source: "${NEO4J_DUMP:-./neo4j/dumps/neo-4-j-neo4j-Jul-28-2026-15-50-50.dump}"
-  target: /backups/neo4j.dump
-  read_only: true
-  bind:
-    create_host_path: false
+x-neo4j-image: &neo4j-image neo4j:4.4.5-community
+x-backend-source: &backend-source "${BACKEND_SOURCE:-../apps/bento-icdc-backend}"
 
 services:
-  # One-shot services that load the selected dump before Neo4j starts.
-  neo4j-legacy-upgrade:
-    image: neo4j:4.4-community
-    entrypoint: ["bash", "/scripts/upgrade-legacy.sh"]
-    environment: *restore-environment
-    volumes:
-      - neo4j-data:/target:ro
-      - neo4j-upgraded-dump:/upgraded
-      - ./neo4j/upgrade-legacy.sh:/scripts/upgrade-legacy.sh:ro
-      - *dump-mount
-
   neo4j-restore:
     image: *neo4j-image
     command: ["bash", "/scripts/restore.sh"]
-    environment: *restore-environment
+    environment:
+      RESTORE_FORCE: "${NEO4J_FORCE_RESTORE:-false}"
+      RESTORE_DUMP_LABEL: "${NEO4J_DUMP:-./neo4j/dumps/neo-4-j-neo4j-Jul-28-2026-15-50-50.dump}"
     volumes:
-      - neo4j-data:/data
-      - neo4j-upgraded-dump:/upgraded
+      - neo4j-4-4-5-data:/data
       - ./neo4j/restore.sh:/scripts/restore.sh:ro
-      - *dump-mount
-    depends_on:
-      neo4j-legacy-upgrade:
-        condition: service_completed_successfully
+      - type: bind
+        source: "${NEO4J_DUMP:-./neo4j/dumps/neo-4-j-neo4j-Jul-28-2026-15-50-50.dump}"
+        target: /backups/neo4j.dump
+        read_only: true
+        bind:
+          create_host_path: false
 
   neo4j:
     image: *neo4j-image
@@ -46,8 +27,9 @@ services:
       - "127.0.0.1:${NEO4J_BOLT_PORT:-7688}:7687"
     environment:
       NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD:-demo-password}"
+      NEO4J_dbms_allow__upgrade: "true"
     volumes:
-      - neo4j-data:/data
+      - neo4j-4-4-5-data:/data
     depends_on:
       neo4j-restore:
         condition: service_completed_successfully
@@ -62,7 +44,7 @@ services:
 
   opensearch:
     image: opensearchproject/opensearch:2.19.4
-    profiles: [jbrowse]
+    profiles: [jbrowse, backend]
     environment:
       discovery.type: single-node
       DISABLE_INSTALL_DEMO_CONFIG: "true"
@@ -88,6 +70,68 @@ services:
       opensearch:
         condition: service_healthy
 
+  backend:
+    profiles: [backend]
+    build:
+      context: .
+      dockerfile: backend.Dockerfile
+      additional_contexts:
+        backend_source: *backend-source
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
+    environment:
+      JAVA_OPTS: "-Xms256m -Xmx${BACKEND_HEAP:-1024m}"
+      BENTO_API_VERSION: local
+      AUTH_ENABLED: "false"
+      NEO4J_URL: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: "${NEO4J_PASSWORD:-demo-password}"
+      ES_HOST: opensearch
+      ES_PORT: "9200"
+      ES_SCHEME: http
+      ES_SIGN_REQUESTS: "false"
+      REDIS_ENABLE: "false"
+      REDIS_USE_CLUSTER: "false"
+      REDIS_HOST: localhost
+      REDIS_PORT: "6379"
+      REDIS_AUTH_ENABLED: "false"
+      REDIS_PASSWORD: ""
+    depends_on:
+      neo4j:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      dataloader:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/ping | grep -qx pong"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  dataloader:
+    profiles: [backend]
+    build:
+      context: ..
+      dockerfile: docker/dataloader.Dockerfile
+      additional_contexts:
+        dataloader_source: "${DATALOADER_SOURCE:-https://github.com/CBIIT/icdc-dataloader.git#ICDC-4322}"
+        backend_source: *backend-source
+        model_source: "${MODEL_SOURCE:-https://github.com/CBIIT/icdc-model-tool.git#e26839bf19507bac24e1d97e1efe30611bca8462}"
+    environment:
+      NEO4J_URI: neo4j://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: "${NEO4J_PASSWORD:-demo-password}"
+      ES_HOST: http://opensearch:9200
+      FILE_SERVICE_API: "${FILE_SERVICE_API:-https://caninecommons.cancer.gov/api/files/}"
+      REFERENCE_CATALOG_MANIFEST_URL: "${REFERENCE_CATALOG_MANIFEST_URL:-https://raw.githubusercontent.com/CBIIT/bento-jbrowse-viewer/refs/heads/ICDC-4322/reference-genome-catalog/current.yml}"
+    depends_on:
+      neo4j:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+
   loader:
     profiles: [jbrowse]
     build:
@@ -106,5 +150,4 @@ services:
     command: ["python", "index_reference.py"]
 
 volumes:
-  neo4j-data:
-  neo4j-upgraded-dump:
+  neo4j-4-4-5-data:

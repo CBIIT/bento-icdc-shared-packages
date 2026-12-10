@@ -6,7 +6,7 @@ Config:
   neo4j_database: neo4j
   jbrowse:
     file_service_api: https://caninecommons.cancer.gov/api/files/
-    reference_catalog_url: https://raw.githubusercontent.com/CBIIT/bento-jbrowse-viewer/refs/heads/ICDC-4315/reference-genome-catalog/references-v1.0.0.yml
+    reference_catalog_manifest_url: https://raw.githubusercontent.com/CBIIT/bento-jbrowse-viewer/refs/heads/ICDC-4322/reference-genome-catalog/current.yml
     neo4j_query: |
       MATCH (file:file)
       WHERE file.uuid IS NOT NULL

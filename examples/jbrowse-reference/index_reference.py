@@ -8,6 +8,7 @@ from pathlib import Path
 
 import yaml
 from icdc_jbrowse_reference import index_references
+from icdc_jbrowse_reference.reference_loader import resolve_reference_catalog
 from neo4j import READ_ACCESS, GraphDatabase
 from neo4j.exceptions import AuthError
 from opensearchpy import OpenSearch
@@ -39,8 +40,9 @@ def main():
         {"http_auth": (opensearch_user, opensearch_password)} if opensearch_user else {}
     )
     file_service_api = os.getenv("FILE_SERVICE_API") or jbrowse["file_service_api"]
-    catalog_file = jbrowse.get("reference_catalog_file")
-    catalog_location = ROOT / catalog_file if catalog_file else jbrowse.get("reference_catalog_url")
+    catalog_location = resolve_reference_catalog(config)
+    if catalog_location and not str(catalog_location).startswith("https://"):
+        catalog_location = ROOT / catalog_location
 
     with (
         GraphDatabase.driver(neo4j_uri, auth=(neo4j_user, neo4j_password)) as driver,
