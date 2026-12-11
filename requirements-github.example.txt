@@ -1,0 +1,6 @@
+# Requires an existing v0.1.0 tag. Include only the packages your app needs.
+icdc-ui @ git+https://github.com/CBIIT/icdc-packages.git@v0.1.0#subdirectory=packages/icdc-ui
+icdc-utils @ git+https://github.com/CBIIT/icdc-packages.git@v0.1.0#subdirectory=packages/icdc-utils
+icdc-data @ git+https://github.com/CBIIT/icdc-packages.git@v0.1.0#subdirectory=packages/icdc-data
+icdc-ml @ git+https://github.com/CBIIT/icdc-packages.git@v0.1.0#subdirectory=packages/icdc-ml
+icdc-jbrowse-reference @ git+https://github.com/CBIIT/icdc-packages.git@v0.1.0#subdirectory=packages/icdc-jbrowse-reference

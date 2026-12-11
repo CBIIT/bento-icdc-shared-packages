@@ -1,0 +1,4 @@
+# Central constraints for runtime installs and CI.
+# The initial packages do not have third-party runtime dependencies.
+# When adding a security fix, add the tested bound and reference the advisory.
+# A constraint limits a dependency already requested by a package.

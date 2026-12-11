@@ -1,0 +1,34 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "icdc-jbrowse-reference"
+dynamic = ["version"]
+description = "Collect and index BAM and VCF reference metadata for JBrowse."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "opensearch-py>=2.8,<4",
+    "pysam>=0.23,<0.25",
+    "PyYAML>=6,<7",
+    "requests>=2.32,<3",
+]
+
+[project.optional-dependencies]
+neo4j = ["neo4j>=5.26,<7"]
+
+[project.scripts]
+icdc-jbrowse-reference = "icdc_jbrowse_reference.cli:main"
+
+[project.urls]
+Repository = "https://github.com/CBIIT/icdc-packages"
+
+[tool.hatch.version]
+path = "src/icdc_jbrowse_reference/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/icdc_jbrowse_reference"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/README.md", "/pyproject.toml"]
