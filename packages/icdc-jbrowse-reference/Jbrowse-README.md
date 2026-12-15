@@ -54,7 +54,7 @@ A `type: reference` definition requires an `index_name`. Its optional
 `files_per_study_format` (positive integer, default 5) sets the target number of
 matching files per study and format. The loader attempts distinct UUIDs in
 ascending order until it reaches the target, exhausts the candidates, or
-attempts 100 files, whichever comes first. Unreadable, unmatched, and individually
+attempts 30 files, whichever comes first. Unreadable, unmatched, and individually
 conflicting files do not count toward the target. Supply the deployed reference mapping
 in `mapping` when reusing an existing deployment. Use concrete index names.
 

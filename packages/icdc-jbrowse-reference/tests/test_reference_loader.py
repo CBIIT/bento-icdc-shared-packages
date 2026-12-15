@@ -555,15 +555,15 @@ unresolved_references:
         self.assertEqual(failed["status"], "error")
         self.assertEqual(failed["mapping_status"], "error")
 
-    def test_stops_after_100_attempts_even_without_reaching_the_target(self):
+    def test_stops_after_30_attempts_even_without_reaching_the_target(self):
         client = SearchClient()
         documents = [
             {"uuid": f"{number:03}", "study_code": "DEMO", "file_format": "VCF"}
-            for number in range(101, 0, -1)
+            for number in range(31, 0, -1)
         ]
 
         def read(_, fmt, uuid):
-            reference = "DemoRef1" if uuid in {"100", "101"} else "UnknownRef"
+            reference = "DemoRef1" if uuid in {"030", "031"} else "UnknownRef"
             return loader.vcf_evidence(f"##reference={reference}", uuid), None
 
         with TemporaryDirectory() as directory:
@@ -576,9 +576,9 @@ unresolved_references:
                 )
         self.assertEqual(
             [call.args[2] for call in inspect.call_args_list],
-            [f"{number:03}" for number in range(1, 101)],
+            [f"{number:03}" for number in range(1, 31)],
         )
         self.assertEqual(counts, {"collected": 1, "missing": 0, "error": 0})
         doc = client.indices.docs["reference"]["DEMO:VCF"]
-        self.assertEqual(doc["inspected_file_uuid"], ["100"])
+        self.assertEqual(doc["inspected_file_uuid"], ["030"])
         self.assertEqual(doc["reference_id"], "demo")

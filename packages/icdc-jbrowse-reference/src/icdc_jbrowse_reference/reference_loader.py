@@ -189,7 +189,7 @@ def file_format(doc):
 
 
 def select_representatives(documents):
-    """Choose up to 100 distinct candidate UUIDs per (study, format)."""
+    """Choose up to MAX_FILE_ATTEMPTS distinct candidate UUIDs per (study, format)."""
     selected = {}
     for doc in documents:
         fmt = file_format(doc)
