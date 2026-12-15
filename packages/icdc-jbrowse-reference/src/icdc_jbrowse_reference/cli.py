@@ -11,6 +11,7 @@ import yaml
 
 from .reference_loader import (
     index_references,
+    reference_catalog_from_definition,
     resolve_file_service_api,
     resolve_reference_catalog,
 )
@@ -67,9 +68,7 @@ def run(config_path, definitions_path, *, catalog=None, resolve_file=None):
     with closing(open_search(config)) as client:
         for definition in definitions:
             location = configured_catalog or catalog_path(
-                definition.get("reference_catalog_url")
-                or definition.get("catalog_file")
-                or definition.get("catalog_url"),
+                reference_catalog_from_definition(definition),
                 definitions_path.parent,
             )
             counts = index_references(

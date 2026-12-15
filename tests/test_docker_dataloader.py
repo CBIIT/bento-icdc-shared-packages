@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import yaml
+from icdc_jbrowse_reference.canonical_reference import MissingCatalogError
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
@@ -94,18 +95,27 @@ class DockerDataloaderTests(unittest.TestCase):
             self.environment["REFERENCE_CATALOG_MANIFEST_URL"],
         )
 
-    def test_reference_index_without_manifest_fails_before_starting_loader(self):
-        del self.environment["REFERENCE_CATALOG_MANIFEST_URL"]
-        loader = SimpleNamespace(logger=self.logger, main=Mock())
-        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(
-            ValueError, "Set REFERENCE_CATALOG_MANIFEST_URL"
+    def test_missing_catalog_skips_reference_but_loads_files(self):
+        files = {"index_name": "files", "type": "neo4j"}
+        references = {"index_name": "reference", "type": "reference"}
+
+        def main():
+            definitions = yaml.safe_load(Path(sys.argv[1]).read_text())["Indices"]
+            self.assertEqual(definitions, [files])
+
+        for resolver, reason in (
+            (Mock(return_value=None), "Set REFERENCE_CATALOG_MANIFEST_URL"),
+            (Mock(side_effect=MissingCatalogError("Catalog manifest requires catalog_url")),
+             "Catalog manifest requires catalog_url"),
         ):
-            dataloader.run_loader(
-                loader, dataloader.build_config(self.environment),
-                {"Indices": [{"index_name": "reference", "type": "reference"}]},
-                directory, lambda config: config["jbrowse"]["reference_catalog_manifest_url"],
-            )
-        loader.main.assert_not_called()
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
+                loader = SimpleNamespace(logger=self.logger, main=Mock(side_effect=main))
+                with self.assertLogs(self.logger, level="WARNING") as logs:
+                    dataloader.run_loader(
+                        loader, self.config, {"Indices": [files, references]}, directory, resolver,
+                    )
+                loader.main.assert_called_once_with()
+                self.assertIn(f"Skipping reference: {reason}", logs.output[0])
 
     def test_logged_index_failure_causes_nonzero_exit_instead_of_success(self):
         def main():

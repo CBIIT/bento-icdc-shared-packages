@@ -333,6 +333,9 @@ backend YAML; the `external` type creates an index but does not retrieve externa
 data. If a `reference` definition is present, the adapter resolves the same
 `current.yml` manifest used by the JBrowse example and passes its
 `catalog_url` as `Config.jbrowse.reference_catalog_url` to `es_loader.py`.
+If no catalog is configured or the manifest does not supply `catalog_url`,
+the adapter logs a warning and skips the reference index while loading the
+other indexes.
 If there is no `reference` definition, use the separate JBrowse loader below.
 
 To rebuild and reload the indexes after changing the data or loader source:

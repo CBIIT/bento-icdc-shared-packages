@@ -7,6 +7,8 @@ import tempfile
 from pathlib import Path
 
 import yaml
+from icdc_jbrowse_reference.canonical_reference import MissingCatalogError
+from icdc_jbrowse_reference.reference_loader import reference_catalog_from_definition
 
 
 def build_config(environment):
@@ -43,15 +45,31 @@ def run_loader(loader, config, indices, directory, resolve_catalog):
             logger.warning("Skipping %s: no about-page YAML configured", definition["index_name"])
         else:
             definitions.append(definition)
+    if any(definition.get("type") == "reference" for definition in definitions):
+        catalog_error = None
+        try:
+            catalog_url = resolve_catalog(config["Config"])
+        except MissingCatalogError as error:
+            catalog_error = str(error)
+            catalog_url = None
+        if catalog_url:
+            # The upstream CLI expects the resolved catalog URL, not the manifest.
+            config["Config"]["jbrowse"]["reference_catalog_url"] = catalog_url
+        else:
+            loadable = []
+            for definition in definitions:
+                if definition.get("type") == "reference" and (
+                    catalog_error or not reference_catalog_from_definition(definition)
+                ):
+                    logger.warning(
+                        "Skipping %s: %s", definition["index_name"],
+                        catalog_error or "Set REFERENCE_CATALOG_MANIFEST_URL",
+                    )
+                else:
+                    loadable.append(definition)
+            definitions = loadable
     if not definitions:
         raise ValueError("No index definitions to load")
-
-    if any(definition.get("type") == "reference" for definition in definitions):
-        catalog_url = resolve_catalog(config["Config"])
-        if not catalog_url:
-            raise ValueError("Set REFERENCE_CATALOG_MANIFEST_URL to load the reference index")
-        # The upstream CLI expects the resolved catalog URL, not the manifest.
-        config["Config"]["jbrowse"]["reference_catalog_url"] = catalog_url
 
     config_path = Path(directory) / "config.yml"
     indices_path = Path(directory) / "indices.yml"

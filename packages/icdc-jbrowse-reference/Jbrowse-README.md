@@ -30,6 +30,9 @@ Use your environment's `Config.es_host`, `Config.jbrowse.file_service_api`
 and one catalog setting under `Config.jbrowse`. Settings are checked in this
 order: `reference_catalog_file`, `reference_catalog_manifest_url`, then the
 legacy direct `reference_catalog_url`.
+The standalone indexer rejects a missing catalog. When run through the
+dataloader, a missing catalog skips the reference index without blocking other
+indexes.
 Set `FILE_SERVICE_API` to override the file service endpoint. The endpoint must
 return a plain-text HTTPS download URL for each requested UUID.
 
@@ -55,7 +58,9 @@ A `type: reference` definition requires an `index_name`. Its optional
 `files_per_study_format` (positive integer, default 5) sets the target number of
 matching files per study and format. The loader attempts distinct UUIDs in
 ascending order until it reaches the target, exhausts the candidates, or
-attempts 30 files, whichever comes first. Unreadable, unmatched, and individually
+attempts 30 files, whichever comes first. If the file service times out, the
+loader skips the remaining files for that study and format and moves to the next
+pair. Unreadable, unmatched, and individually
 conflicting files do not count toward the target. Supply the deployed reference mapping
 in `mapping` when reusing an existing deployment. Use concrete index names.
 

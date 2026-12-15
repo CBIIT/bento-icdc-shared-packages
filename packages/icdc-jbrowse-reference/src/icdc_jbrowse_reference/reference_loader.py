@@ -27,6 +27,14 @@ logger = logging.getLogger(__name__)
 
 MAX_FILE_ATTEMPTS = 30
 
+
+def _is_timeout(exc):
+    """Match builtin and requests timeouts without importing requests here."""
+    return isinstance(exc, TimeoutError) or any(
+        cls.__name__.endswith("Timeout") for cls in type(exc).__mro__
+    )
+
+
 def _require_file_service_api(endpoint):
     """Reject missing or blank API configuration before any external work."""
     if not isinstance(endpoint, str) or not endpoint.strip():
@@ -51,15 +59,28 @@ def resolve_file_service_api(config):
 
 
 def resolve_reference_catalog(config):
-    """Return a local catalog file or the catalog URL named by the configured manifest."""
+    """Return a configured catalog location, or None if no catalog is configured."""
     jbrowse = config.get("jbrowse") or {}
     for settings in (jbrowse, config):
-        if settings.get("reference_catalog_file"):
-            return settings["reference_catalog_file"]
-        if settings.get("reference_catalog_manifest_url"):
-            return resolve_catalog_manifest(settings["reference_catalog_manifest_url"])
-        if settings.get("reference_catalog_url"):
-            return settings["reference_catalog_url"]
+        if location := _catalog_setting(settings.get("reference_catalog_file")):
+            return location
+        if manifest := _catalog_setting(settings.get("reference_catalog_manifest_url")):
+            return resolve_catalog_manifest(manifest)
+        if location := _catalog_setting(settings.get("reference_catalog_url")):
+            return location
+    return None
+
+
+def _catalog_setting(location):
+    return location.strip() if isinstance(location, str) else location
+
+
+def reference_catalog_from_definition(definition):
+    """Return the definition's catalog location, including legacy aliases."""
+    for key in ("reference_catalog_url", "catalog_file", "catalog_url"):
+        location = _catalog_setting(definition.get(key))
+        if location:
+            return location
     return None
 
 
@@ -243,6 +264,12 @@ def build_reference_documents(representatives, resolve_file, catalog):
                     study, fmt, uuid, stage, type(exc).__name__,
                     http_status if isinstance(http_status, int) else "-",
                 )
+                if stage == "file_service" and _is_timeout(exc):
+                    logger.warning(
+                        "File service timed out; skipping remaining files: study=%s format=%s",
+                        study, fmt,
+                    )
+                    break
                 continue
             mapping_status = catalog.map_evidence(evidence)["mapping_status"]
             if mapping_status != "matched":
@@ -358,8 +385,12 @@ def index_references(
     if resolve_file is None:
         endpoint = _require_file_service_api(file_service_api)
         resolve_file = partial(get_file_download_url, endpoint=endpoint)
+    catalog_location = _catalog_setting(catalog_location)
     if not catalog_location:
-        raise ValueError("Configure Config.jbrowse.reference_catalog_file or reference_catalog_url")
+        raise ValueError(
+            "Configure a JBrowse reference catalog with reference_catalog_manifest_url, "
+            "reference_catalog_url, or reference_catalog_file"
+        )
     catalog = load_catalog(catalog_location)
     target = definition["index_name"]
     source = definition.get("source_index", "files")
@@ -400,8 +431,7 @@ def load_reference_index(loader, definition, endpoint, catalog_location=None):
         loader.es_client,
         definition,
         catalog_location=(
-            catalog_location or definition.get("reference_catalog_url")
-            or definition.get("catalog_file") or definition.get("catalog_url")
+            _catalog_setting(catalog_location) or reference_catalog_from_definition(definition)
         ),
         file_service_api=endpoint,
     )

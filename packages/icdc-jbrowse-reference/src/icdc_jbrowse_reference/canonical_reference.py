@@ -16,6 +16,10 @@ class CatalogError(ValueError):
     pass
 
 
+class MissingCatalogError(CatalogError):
+    """A manifest did not supply a catalog location."""
+
+
 def alias_signature(alias):
     return re.sub(r"[\s._-]+", "", alias.casefold())
 
@@ -287,9 +291,11 @@ def resolve_catalog_manifest(location):
         raise CatalogError("Catalog manifest must be a mapping")
     release = manifest.get("catalog_release")
     url = manifest.get("catalog_url")
+    if url is None or (isinstance(url, str) and not url.strip()):
+        raise MissingCatalogError("Catalog manifest requires catalog_url")
     if not isinstance(release, str) or not release.strip():
         raise CatalogError("Catalog manifest requires catalog_release")
-    if not isinstance(url, str) or not url.strip():
+    if not isinstance(url, str):
         raise CatalogError("Catalog manifest requires catalog_url")
     _raw_github_ref(url)
     return url

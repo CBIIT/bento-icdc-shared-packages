@@ -284,13 +284,29 @@ unresolved_references:
             request.assert_called_once_with(manifest, timeout=30)
         for body in (
             f"catalog_url: {pinned}\n",
-            "catalog_release: v1.0.0\n",
             "catalog_release: v1.0.0\ncatalog_url: https://example.org/references.yml\n",
         ):
             with self.subTest(body=body), patch.object(
                 canonical_reference, "urlopen", return_value=BytesIO(body.encode()),
             ), self.assertRaises(CatalogError):
                 loader.resolve_reference_catalog(config)
+
+        for field in ("", "catalog_url: '  '\n"):
+            with self.subTest(field=field), patch.object(
+                canonical_reference, "urlopen", return_value=BytesIO(
+                    f"catalog_release: v1.0.0\n{field}".encode()
+                ),
+            ), self.assertRaisesRegex(
+                canonical_reference.MissingCatalogError, "requires catalog_url"
+            ):
+                loader.resolve_reference_catalog(config)
+
+    def test_blank_manifest_allows_a_direct_catalog_url(self):
+        url = "https://raw.githubusercontent.com/CBIIT/repo/main/catalog.yml"
+        config = {"jbrowse": {"reference_catalog_manifest_url": "  "}}
+        self.assertIsNone(loader.resolve_reference_catalog(config))
+        config["jbrowse"]["reference_catalog_url"] = url
+        self.assertEqual(loader.resolve_reference_catalog(config), url)
 
     def test_cli_reads_candidates_from_the_files_index(self):
         client = SearchClient()
@@ -559,6 +575,34 @@ unresolved_references:
             failed, _ = summarize(["01"])
         self.assertEqual(failed["status"], "error")
         self.assertEqual(failed["mapping_status"], "error")
+
+    def test_file_service_timeout_skips_to_next_study_format(self):
+        catalog = Catalog(yaml.safe_load(CATALOG))
+
+        class ReadTimeout(Exception):
+            pass
+
+        resolved = []
+
+        def resolve(uuid):
+            resolved.append(uuid)
+            if uuid == "slow-1":
+                raise ReadTimeout()
+            return uuid
+
+        def read(_, fmt, uuid):
+            return ([{"key": "AS", "value": "DemoRef1"}], None)
+        with patch.object(loader, "read_reference_metadata", side_effect=read):
+            with self.assertLogs(loader.logger, level="WARNING") as logs:
+                docs = dict(loader.build_reference_documents(
+                    {("SLOW", "BAM"): ["slow-1", "slow-2"], ("ZOK", "BAM"): ["ok-1"]},
+                    resolve, catalog,
+                ))
+        self.assertEqual(resolved, ["slow-1", "ok-1"])
+        self.assertEqual(docs["SLOW:BAM"]["status"], "error")
+        self.assertEqual(docs["SLOW:BAM"]["error_type"], "ReadTimeout")
+        self.assertEqual(docs["ZOK:BAM"]["inspected_file_uuid"], ["ok-1"])
+        self.assertTrue(any("skipping remaining files" in line for line in logs.output))
 
     def test_stops_after_30_attempts_even_without_reaching_the_target(self):
         client = SearchClient()
