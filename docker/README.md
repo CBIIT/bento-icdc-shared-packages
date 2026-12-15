@@ -90,6 +90,7 @@ the same variables on the command line.
 | `NEO4J_FORCE_RESTORE` | `false` | Replace the existing database with `NEO4J_DUMP` |
 | `NEO4J_HTTP_PORT` / `NEO4J_BOLT_PORT` | `7475` / `7688` | Neo4j host ports |
 | `OPENSEARCH_PORT` / `OPENSEARCH_DASHBOARDS_PORT` | `9202` / `5602` | OpenSearch host ports (`jbrowse` profile) |
+| `ES_SCHEME` / `ES_HOST` / `ES_PORT` | `http` / `opensearch` / `9200` | OpenSearch URL used by the backend, dataloader, and Dashboards |
 | `BACKEND_PORT` | `8080` | Backend host port (`backend` profile) |
 | `FRONTEND_PORT` | `3000` | Frontend host port (`frontend` profile) |
 | `FRONTEND_DEBUG_BUILD` | `false` | Build the frontend with source maps and `console.log` output (local only) |
@@ -322,7 +323,7 @@ The startup adapter generates a temporary `Config` YAML for `es_loader.py`:
 | `NEO4J_URI=neo4j://neo4j:7687` | `Config.neo4j_uri` |
 | `NEO4J_USER=neo4j` | `Config.neo4j_user` |
 | `NEO4J_PASSWORD` (from `.env`, default `demo-password`) | `Config.neo4j_password` |
-| `ES_HOST=http://opensearch:9200` | `Config.es_host` |
+| `ES_HOST` (built from `.env` `ES_SCHEME`, `ES_HOST`, `ES_PORT`; default `http://opensearch:9200`) | `Config.es_host` |
 | `FILE_SERVICE_API` (override in `.env`) | `Config.jbrowse.file_service_api` |
 | `REFERENCE_CATALOG_MANIFEST_URL` (default: ICDC-4322 `current.yml`) | `Config.jbrowse.reference_catalog_manifest_url` |
 
