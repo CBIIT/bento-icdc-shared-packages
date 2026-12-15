@@ -1,9 +1,9 @@
 # ICDC JBrowse Reference
 
 Resolve BAM and VCF header evidence against a reference catalog and index only
-the mapping summary for JBrowse. The package inspects a deterministic sample of
-files per study and file format (catalog `files_per_study_format`, default 5) and combines
-them into one summary; evidence stays in memory. A header match does not verify
+the mapping summary for JBrowse. The package samples files whose headers map
+to the catalog and combines them into one summary per study and file format;
+evidence stays in memory. A header match does not verify
 reference sequence identity.
 
 ## Check the package without databases
@@ -51,14 +51,16 @@ A `type: reference` definition requires an `index_name`. Its optional
 `source_index` defaults to `files`. The source must contain file documents with
 `type: file` and fields `uuid`, `study_code`, `file_name`, `file_format`.
 `study_code` can be a string or a list. The catalog's top-level
-`files_per_study_format` (positive integer, default 5) sets how many distinct
-BAM files and how many distinct VCF files are inspected per study; the lowest
-UUIDs are chosen, or all files when a study has fewer. Supply the deployed reference mapping
+`files_per_study_format` (positive integer, default 5) sets the target number of
+matching files per study and format. The loader attempts distinct UUIDs in
+ascending order until it reaches the target, exhausts the candidates, or
+attempts 100 files, whichever comes first. Unreadable, unmatched, and individually
+conflicting files do not count toward the target. Supply the deployed reference mapping
 in `mapping` when reusing an existing deployment. Use concrete index names.
 
 Refreshes upsert deterministic study/format IDs and retain documents for pairs
 no longer found in the source. The CLI reports per-index counts and exits nonzero
-when every sampled file for a study/format could not be inspected. Header evidence is held in memory
+when no attempted file for a study/format could be inspected. Header evidence is held in memory
 only. `--remap-only`, the Python `remap_only` argument, and
 `reference_remap_only` configuration are retired; rerun collection after catalog changes.
 
@@ -78,10 +80,10 @@ mapped as `keyword`:
 
 `initial_region` may contain a sequence identifier (for example `chr1:1..1000`);
 sequence dictionaries and raw headers are never persisted. Browser support is
-not inferred from asset presence or catalog verification status. Unmatched headers
-and conflicts have null reference IDs, assemblies and distributions, and `unknown`
-browser support. Their file-derived region can still be saved without claiming an
-assembly. Inspection errors also have null regions.
+not inferred from asset presence or catalog verification status. Unmatched
+summaries and conflicts have null reference IDs, assemblies and distributions,
+and `unknown` browser support. A conflict between accepted files can still
+have a file-derived region. Summaries with no accepted files have null regions.
 
 The loader never guesses an assembly from the catalog's `default_reference` or
 assigns a reference to unmatched records. The `unresolved_references` section of
@@ -91,11 +93,12 @@ Remove any `reference_overrides` from index definitions and handle verified
 study-specific assignments at request time.
 
 Internal fields `study_code` and normalized `file_format` identify the join
-group; `inspected_file_uuid` lists the sampled file UUIDs. Evidence from all
-readable sampled files is combined, so files pointing to different references
-give `mapping_status: conflict`. `status` is `error` only when every sampled
-file failed; otherwise it reflects the readable files and `error_type` records
-the first failure. These fields provide collection diagnostics. No raw evidence, asset bundles, catalog hashes,
+group; `inspected_file_uuid` lists only files whose header evidence maps to a
+single catalog reference. Evidence from those files is combined, so incompatible
+matches across files give `mapping_status: conflict`. `status` is `error` when
+every attempt fails to read, `missing` when at least one file is readable but
+none matches, and `collected` when at least one file matches. `error_type` records
+the first read or file-service failure, if any. No raw evidence, asset bundles, catalog hashes,
 or sequence-verification fields are published.
 
 Existing evidence-bearing indexes must be replaced with a new empty index and
@@ -112,9 +115,9 @@ and presentation are outside this package.
 
 ### Initial region and fallback
 
-The reader inspects each sampled file's header and then its first mapped BAM
+The reader inspects each attempted file's header and then its first mapped BAM
 alignment (skipping unmapped records) or first VCF variant. The region from the
-first sampled file, in UUID order, that has a record is used. It saves a single
+first matching file, in UUID order, that has a record is used. It saves a single
 1-based inclusive location string, such as `chr1:101..150`. BAM spans follow the
 CIGAR's reference-consuming operations; VCF spans use `POS` and the REF allele's
 length, not the structural-variant `END` field.

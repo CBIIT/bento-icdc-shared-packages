@@ -5,6 +5,7 @@ to match production and restores it automatically from a dump. An optional profi
 adds OpenSearch and the JBrowse reference indexing loader.
 The `backend` profile builds the backend submodule and the dataloader,
 loads OpenSearch indexes from Neo4j, and then starts the backend.
+The `frontend` profile adds the frontend and starts the same backend dependencies.
 
 ```text
 docker/
@@ -12,6 +13,9 @@ docker/
 ├── .env.example                              # Settings to copy into .env
 ├── backend.Dockerfile                        # Local backend build and Tomcat runtime
 ├── backend.Dockerfile.dockerignore            # Backend-only build context
+├── frontend.Dockerfile                       # Frontend build and Nginx runtime
+├── frontend.Dockerfile.dockerignore           # Limits the main context to Nginx config
+├── frontend.nginx.conf                       # SPA routing and local backend proxy
 ├── dataloader.Dockerfile                      # ES loader, backend index YAML, and model
 ├── dataloader.Dockerfile.dockerignore          # Dataloader build-context allowlist
 ├── run-dataloader.py                          # Environment-to-YAML startup adapter
@@ -87,7 +91,10 @@ the same variables on the command line.
 | `NEO4J_HTTP_PORT` / `NEO4J_BOLT_PORT` | `7475` / `7688` | Neo4j host ports |
 | `OPENSEARCH_PORT` / `OPENSEARCH_DASHBOARDS_PORT` | `9202` / `5602` | OpenSearch host ports (`jbrowse` profile) |
 | `BACKEND_PORT` | `8080` | Backend host port (`backend` profile) |
-| `BACKEND_HEAP` | `1024m` | Backend JVM maximum heap |
+| `FRONTEND_PORT` | `3000` | Frontend host port (`frontend` profile) |
+| `FRONTEND_DEBUG_BUILD` | `false` | Build the frontend with source maps and `console.log` output (local only) |
+| `BACKEND_HEAP` | `1024m` | Backend JVM maximum heap when `JAVA_OPTS` is unset or empty |
+| `JAVA_OPTS` | `-Xms256m -Xmx${BACKEND_HEAP}` | Override the backend's full JVM option string |
 
 `NEO4J_PASSWORD` is applied only when the volume is first created. After that,
 use the existing password, or reset the volume as shown below.
@@ -122,6 +129,91 @@ docker compose up -d --wait
 docker compose stop    # stop containers, keep everything
 docker compose down    # remove containers, keep the database volume
 docker compose down -v # remove containers and the database volume
+```
+
+## Frontend and full application (optional)
+
+The frontend is a standalone repository included as a submodule at
+[`apps/bento-icdc-frontend/`](../apps/bento-icdc-frontend/). The parent pins
+commit `0ebda9d33a2d0818b4da108ad42bd67f745b33c2` from its `development`
+branch; updating that branch does not silently change a reviewer build.
+To build a different frontend source, set `FRONTEND_SOURCE` in `docker/.env`
+to a path relative to `docker/` or a quoted Git URL with a `#branch` suffix.
+See [`.env.example`](.env.example) for the `development` branch URL.
+
+From the repository root:
+
+```bash
+git submodule update --init --recursive
+docker compose -f docker/compose.yml --profile frontend up --build -d --wait
+```
+
+Open [http://localhost:3000](http://localhost:3000), or set `FRONTEND_PORT` in
+`docker/.env`. This starts Neo4j restoration, OpenSearch, indexing, the backend,
+and finally the frontend. Bringing up the profile may recreate managed search
+indexes, just like the backend profile.
+
+Both backend and frontend wait for Neo4j and OpenSearch health checks to pass.
+The backend also waits for indexing to complete successfully, and the frontend
+waits for the backend to be healthy. These are startup gates, not automatic
+shutdown rules if a dependency becomes unhealthy later.
+
+The image uses the frontend's locked npm dependencies and production build.
+Configure its runtime settings in the same `docker/.env` as the other services:
+see the `REACT_APP_*` section in [`.env.example`](.env.example). These values
+are public in the browser, so do not put secrets in them. The frontend also
+uses the shared `FILE_SERVICE_API` setting.
+
+By default, the browser uses same-origin URLs. Nginx proxies `/v1/` and
+`/version` requests to `http://backend:8080`, so changing `BACKEND_PORT` does
+not affect the frontend connection. Other routes use SPA fallback for direct
+navigation.
+
+When testing the JBrowse reference lookup on frontend `feature/ICDC-4302`,
+use a backend that returns `study_code` from `fileIdsFromFileName` and has the
+`jbrowseReferences` index loaded. Open JBrowse with study files and check the
+browser console for `JBrowse references:`. The lookup does not change the
+displayed assembly or initial region yet.
+
+The production build removes `console.log` calls and ships no source maps. To
+debug in Chrome DevTools, set `FRONTEND_DEBUG_BUILD=true` in `docker/.env` and
+rebuild only the frontend:
+
+```bash
+docker compose -f docker/compose.yml --profile frontend up --build --no-deps -d --wait frontend
+```
+
+The image then runs the frontend's `build:debug` script, so `FRONTEND_SOURCE`
+must provide that script. Original files appear under **Sources** →
+`webpack://`. Source maps publish the frontend source code, so use this only
+locally. Set it back to `false` and rebuild for a production-like image.
+
+With the backend running, apply `.env` changes to the frontend without an
+image rebuild or reindexing:
+
+```bash
+docker compose -f docker/compose.yml --profile frontend up --no-deps -d --wait frontend
+```
+
+This is a local frontend/backend stack, not a deployment of every ICDC service.
+Authentication and the interoperation service are not configured. Public
+content, model documentation, fonts, and file-service URLs still require
+internet access. File downloads use `FILE_SERVICE_API`; do not test against
+private or production write services from this stack.
+
+After editing frontend source, rebuild only that service without reindexing:
+
+```bash
+docker compose -f docker/compose.yml --profile frontend up --build --no-deps -d --wait frontend
+```
+
+There is no hot reload. To deliver frontend edits, commit and push in its
+standalone repository, then stage `apps/bento-icdc-frontend` in this parent
+repository and commit its updated pointer. To deliberately retrieve the latest
+`development` commit instead of the pinned version:
+
+```bash
+git submodule update --remote apps/bento-icdc-frontend
 ```
 
 ## Backend (optional)
@@ -164,9 +256,19 @@ errors cause a nonzero exit and block backend startup; inspect them with
 the whole profile up again may reindex the data. This is local-development
 behavior, not a production migration mechanism.
 
-Authentication, Redis caching, and AWS request signing are disabled for local development.
+Set backend runtime options in `.env`; see the backend section of
+[`.env.example`](.env.example). These options configure the backend container,
+not the dataloader or database services, except for the shared `NEO4J_PASSWORD`.
+Authentication, Redis caching, and AWS request signing are disabled by default.
 Only localhost can access the published backend port. Do not use these settings
 for a public deployment.
+
+If the dependencies are already running and you changed only backend settings,
+apply them without rebuilding the image or rerunning the dataloader:
+
+```bash
+docker compose --profile backend up --no-deps -d --wait backend
+```
 
 To change the backend, commit in the submodule, push its branch, then record the
 new commit in this repository:
@@ -251,6 +353,84 @@ docker compose run --build --rm loader
 
 That loader only populates the reference summary index, not the general search
 indexes. The metadata API feature still needs to be implemented in the backend.
+
+### Load TSVs into local Neo4j
+
+#### Import the migration datasets
+
+The [migration script](../scripts/load-neo4j-migration.sh) validates all five
+datasets, then upserts them into local Neo4j. It does not wipe the database,
+create a backup, or rebuild OpenSearch. Use the intended Neo4j dump or volume:
+`COTC021` and `COTC022` are partial updates and rely on existing records for
+relationships. Each dataset is loaded separately, so earlier datasets can
+remain committed if a later load fails. Check the loader output for
+missing-parent warnings, which can occur even when the import completes.
+
+Run the following from the monorepo root. The copied data is local-only and
+ignored by Git. Skip the copy if the datasets are already staged:
+
+```bash
+mkdir -p data-upload/migrate-data
+rsync -a --exclude='.DS_Store' --exclude='*.bak' \
+  /Users/ranaab/Documents/repository/workspace/data-upload/migrate-data/ \
+  data-upload/migrate-data/
+```
+
+Keep the dataset directories (`precinct02`, `COTCO26`, `COTC030`, `COTC021`,
+and `COTC022`) intact. The loader reads top-level TSVs in each directory,
+not the nested `index/` files.
+
+Use the ICDC loader checkout (including its `bento` submodule) under
+`apps/icdc-dataloader`. The PMVP properties must map `cohort` to
+`cohort_record_id` and `visit` to `visit_record_id`. Install the loader
+requirements if the repository's Python environment is not already set up:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r apps/icdc-dataloader/requirements.txt
+```
+
+The script defaults to the existing workspace model checkout at
+`../../data-loader/icdc-model-tool/model-desc` relative to the monorepo root.
+If yours is elsewhere, export `ICDC_MODEL_DIR` as the absolute path to the
+directory containing `icdc-model.yml` and `icdc-model-props.yml`.
+
+```bash
+# Validate without connecting to Neo4j or writing anything to the database.
+bash scripts/load-neo4j-migration.sh --dry-run
+
+# Start only the local database with the settings from docker/.env.
+docker compose --env-file docker/.env -f docker/compose.yml up -d --wait neo4j
+
+# In a Bash shell, enter the current Neo4j password without echoing it.
+read -rs -p 'Local Neo4j password: ' NEO_PASSWORD; printf '\n'
+export NEO_PASSWORD
+bash scripts/load-neo4j-migration.sh
+unset NEO_PASSWORD
+```
+
+The password is the one used by the running Neo4j volume. The host Bolt
+port defaults to `7688`; if changed in `docker/.env`, export
+`NEO4J_BOLT_PORT` with the same value before running the script.
+
+#### Validate or load another dataset
+
+The host-side [`loader.py`](../apps/icdc-dataloader/loader.py) writes TSV data
+to Neo4j; it is separate from the Compose dataloader that indexes OpenSearch.
+With Neo4j running and the loader's Python environment active, export
+`NEO_PASSWORD` with the same password as `NEO4J_PASSWORD` in `.env`, then run
+from the repository root:
+
+```bash
+cd apps/icdc-dataloader
+python3 loader.py config/config.yml --dataset /absolute/path/to/dataset --dry-run
+```
+
+The [local config](../apps/icdc-dataloader/config/config.yml) uses the default
+published Bolt port (`7688`), the local model checkout specified in `schema`,
+and the PMVP properties with `visit_record_id`. If you change `NEO4J_BOLT_PORT`,
+pass `--uri bolt://127.0.0.1:<port>` to the loader. Remove `--dry-run` to load
+after validation succeeds.
 
 ## JBrowse reference indexing (optional)
 

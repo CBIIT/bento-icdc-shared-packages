@@ -1,0 +1,11 @@
+Config:
+  temp_folder: tmp
+  neo4j:
+    user: neo4j
+  plugins:
+    - module: loader_plugins.individual_creator
+      class: IndividualCreator
+  loading_mode: upsert
+  cheat_mode: false
+  wipe_db: false
+  no_backup: true

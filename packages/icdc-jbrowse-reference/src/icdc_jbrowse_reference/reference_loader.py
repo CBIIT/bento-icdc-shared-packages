@@ -1,4 +1,4 @@
-"""Publish a reference summary for one BAM or VCF per study and format.
+"""Publish a reference summary for sampled BAM and VCF files per study and format.
 
 Candidate file metadata comes from the files index or from the calling app.
 Header evidence stays in memory while the catalog resolves the reference.
@@ -25,6 +25,7 @@ from .remote_headers import (
 
 logger = logging.getLogger(__name__)
 
+MAX_FILE_ATTEMPTS = 30
 
 def _require_file_service_api(endpoint):
     """Reject missing or blank API configuration before any external work."""
@@ -187,8 +188,8 @@ def file_format(doc):
     return None
 
 
-def select_representatives(documents, limit=5):
-    """Choose up to ``limit`` stable, distinct UUIDs per (study, format)."""
+def select_representatives(documents):
+    """Choose up to 100 distinct candidate UUIDs per (study, format)."""
     selected = {}
     for doc in documents:
         fmt = file_format(doc)
@@ -204,11 +205,11 @@ def select_representatives(documents, limit=5):
             if not isinstance(study, str) or not study.strip():
                 continue
             selected.setdefault((study, fmt), set()).add(str(uuid))
-    return {key: sorted(uuids)[:limit] for key, uuids in selected.items()}
+    return {key: sorted(uuids)[:MAX_FILE_ATTEMPTS] for key, uuids in selected.items()}
 
 
-def build_reference_documents(representatives, resolve_file):
-    """Combine the sampled files of each (study, format) into one summary input."""
+def build_reference_documents(representatives, resolve_file, catalog):
+    """Combine only individually matched files into each (study, format) summary."""
     for (study, fmt), uuids in sorted(representatives.items()):
         if isinstance(uuids, str):
             uuids = [uuids]
@@ -216,11 +217,12 @@ def build_reference_documents(representatives, resolve_file):
             "study_code": study,
             "file_format": fmt,
             "reference_seq_evidence": [],
-            "inspected_file_uuid": list(uuids),
+            "inspected_file_uuid": [],
             "initial_region": None,
         }
         errors = []
-        for uuid in uuids:
+        attempts = 0
+        for attempts, uuid in enumerate(uuids, 1):
             stage = "file_service"
             try:
                 location = resolve_file(uuid)
@@ -241,18 +243,28 @@ def build_reference_documents(representatives, resolve_file):
                     http_status if isinstance(http_status, int) else "-",
                 )
                 continue
+            mapping_status = catalog.map_evidence(evidence)["mapping_status"]
+            if mapping_status != "matched":
+                logger.debug(
+                    "Reference sample skipped: study=%s format=%s UUID=%s mapping_status=%s",
+                    study, fmt, uuid, mapping_status,
+                )
+                continue
+            doc["inspected_file_uuid"].append(uuid)
             doc["reference_seq_evidence"].extend(evidence)
             doc["initial_region"] = doc["initial_region"] or region
-        if len(errors) == len(uuids):
+            if len(doc["inspected_file_uuid"]) == catalog.files_per_study_format:
+                break
+        if len(errors) == attempts:
             doc["status"] = "error"
         else:
-            doc["status"] = "collected" if doc["reference_seq_evidence"] else "missing"
+            doc["status"] = "collected" if doc["inspected_file_uuid"] else "missing"
         if errors:
-            # Partial failures still publish a summary from the readable files.
+            # Partial failures still publish a summary from the matched files.
             doc["error_type"] = errors[0]
         logger.info(
-            "Reference inspection: study=%s format=%s files=%d failed=%d status=%s",
-            study, fmt, len(uuids), len(errors), doc["status"],
+            "Reference inspection: study=%s format=%s attempted=%d matched=%d failed=%d status=%s",
+            study, fmt, attempts, len(doc["inspected_file_uuid"]), len(errors), doc["status"],
         )
         yield quote(study, safe="") + ":" + fmt, doc
 
@@ -347,7 +359,6 @@ def index_references(
     if not catalog_location:
         raise ValueError("Configure Config.jbrowse.reference_catalog_file or reference_catalog_url")
     catalog = load_catalog(catalog_location)
-    limit = catalog.files_per_study_format
     target = definition["index_name"]
     source = definition.get("source_index", "files")
     if target == source:
@@ -364,15 +375,15 @@ def index_references(
         client.indices.refresh(index=source)
         query = {"query": {"term": {"type": "file"}}, "_source": list(FILE_FIELDS)}
         with closing(scan_index(client, source, query)) as hits:
-            representatives = select_representatives((hit["_source"] for hit in hits), limit)
+            representatives = select_representatives(hit["_source"] for hit in hits)
     else:
-        representatives = select_representatives(documents, limit)
+        representatives = select_representatives(documents)
     if not representatives:
         raise ValueError("No BAM/VCF representatives found in file metadata")
 
     _ensure_mapping(client, target, mapping)
     counts = dict.fromkeys(("collected", "missing", "error"), 0)
-    for doc_id, doc in build_reference_documents(representatives, resolve_file):
+    for doc_id, doc in build_reference_documents(representatives, resolve_file, catalog):
         doc.update(canonical_fields(doc, catalog))
         summary = {key: value for key, value in doc.items() if key in properties}
         client.index(index=target, id=doc_id, body=summary)

@@ -159,7 +159,7 @@ unresolved_references:
             doc = client.indices.docs["reference"]["Study%20%2F%20A:BAM"]
             self.assertEqual(doc, {
                 "study_code": "Study / A", "file_format": "BAM", "status": "missing",
-                "inspected_file_uuid": ["01", "02"], "reference_id": None,
+                "inspected_file_uuid": [], "reference_id": None,
                 "reference_assembly": None, "reference_distribution": None,
                 "mapping_status": "unmatched", "browser_support_status": "unknown",
                 "initial_region": None,
@@ -474,6 +474,7 @@ unresolved_references:
                     remote_headers.read_vcf_metadata(BytesIO(vcf.read_bytes()))
 
     def test_malformed_vcf_record_is_an_explicit_collection_error(self):
+        catalog = Catalog(yaml.safe_load(CATALOG))
         with TemporaryDirectory() as directory:
             path = Path(directory) / "bad.vcf"
             path.write_text(
@@ -482,9 +483,10 @@ unresolved_references:
             )
             with self.assertLogs(loader.logger, level="WARNING") as logs:
                 _, doc = next(loader.build_reference_documents(
-                    {("DEMO", "VCF"): "01"}, lambda _: str(path),
+                    {("DEMO", "VCF"): ["01"]}, lambda _: str(path), catalog,
                 ))
             self.assertEqual(doc["status"], "error")
+            self.assertEqual(doc["inspected_file_uuid"], [])
             self.assertEqual(doc["error_type"], "ValueError")
             self.assertIn("stage=header_read", str(logs.output))
 
@@ -496,11 +498,10 @@ unresolved_references:
             {"uuid": "00", "study_code": "A", "file_format": "BAM"},
             {"uuid": "v1", "study_code": "A", "file_name": "x.vcf.gz"},
         ]
-        selected = loader.select_representatives(documents, 5)
-        self.assertEqual(selected[("A", "BAM")], ["00", "01", "02", "03", "04"])
-        self.assertEqual(selected[("B", "BAM")], ["00", "01", "02", "03", "04"])
+        selected = loader.select_representatives(documents)
+        self.assertEqual(selected[("A", "BAM")], ["00", "01", "02", "03", "04", "05", "06"])
+        self.assertEqual(selected[("B", "BAM")], selected[("A", "BAM")])
         self.assertEqual(selected[("A", "VCF")], ["v1"])
-        self.assertEqual(loader.select_representatives(documents, 2)[("A", "BAM")], ["00", "01"])
         data = yaml.safe_load(CATALOG)
         self.assertEqual(Catalog(data).files_per_study_format, 5)
         self.assertEqual(Catalog({**data, "files_per_study_format": 2}).files_per_study_format, 2)
@@ -509,12 +510,16 @@ unresolved_references:
                 Catalog({**data, "files_per_study_format": invalid})
 
     def test_combines_sampled_files_into_one_summary(self):
-        catalog = Catalog(yaml.safe_load(CATALOG))
+        catalog = Catalog({**yaml.safe_load(CATALOG), "files_per_study_format": 2})
         results = {
             "01": RuntimeError("unreachable"),
             "02": ([], "chrDemo:5..9"),
             "03": ([{"key": "AS", "value": "DemoRef1"}], "chrDemo:50..60"),
             "04": ([{"key": "AS", "value": "OtherRef2"}], None),
+            "05": ([{"key": "AS", "value": "UnknownRef"}], "chrOther:10..20"),
+            "06": ([
+                {"key": "AS", "value": "DemoRef1"}, {"key": "AS", "value": "OtherRef2"},
+            ], "chrOther:20..30"),
         }
 
         def read(_, fmt, uuid):
@@ -523,27 +528,57 @@ unresolved_references:
             return results[uuid]
 
         def summarize(uuids):
-            with patch.object(loader, "read_reference_metadata", side_effect=read):
+            with patch.object(loader, "read_reference_metadata", side_effect=read) as inspect:
                 _, doc = next(loader.build_reference_documents(
-                    {("DEMO", "BAM"): uuids}, lambda uuid: uuid,
+                    {("DEMO", "BAM"): uuids}, lambda uuid: uuid, catalog,
                 ))
-            return {**doc, **loader.canonical_fields(doc, catalog)}
+            return {**doc, **loader.canonical_fields(doc, catalog)}, inspect.call_count
 
         with self.assertLogs(loader.logger, level="WARNING"):
-            partial = summarize(["01", "02", "03"])
+            partial, _ = summarize(["01", "02", "05", "06", "03"])
         self.assertEqual(partial["status"], "collected")
         self.assertEqual(partial["error_type"], "RuntimeError")
-        self.assertEqual(partial["inspected_file_uuid"], ["01", "02", "03"])
+        self.assertEqual(partial["inspected_file_uuid"], ["03"])
         self.assertEqual(partial["mapping_status"], "matched")
         self.assertEqual(partial["reference_id"], "demo")
-        self.assertEqual(partial["initial_region"], "chrDemo:5..9")
+        self.assertEqual(partial["initial_region"], "chrDemo:50..60")
 
-        conflict = summarize(["03", "04"])
+        conflict, attempts = summarize(["02", "05", "06", "03", "04", "07"])
+        self.assertEqual(attempts, 5)
+        self.assertEqual(conflict["inspected_file_uuid"], ["03", "04"])
         self.assertEqual(conflict["mapping_status"], "conflict")
         self.assertIsNone(conflict["reference_id"])
         self.assertNotIn("error_type", conflict)
 
         with self.assertLogs(loader.logger, level="WARNING"):
-            failed = summarize(["01"])
+            failed, _ = summarize(["01"])
         self.assertEqual(failed["status"], "error")
         self.assertEqual(failed["mapping_status"], "error")
+
+    def test_stops_after_100_attempts_even_without_reaching_the_target(self):
+        client = SearchClient()
+        documents = [
+            {"uuid": f"{number:03}", "study_code": "DEMO", "file_format": "VCF"}
+            for number in range(101, 0, -1)
+        ]
+
+        def read(_, fmt, uuid):
+            reference = "DemoRef1" if uuid in {"100", "101"} else "UnknownRef"
+            return loader.vcf_evidence(f"##reference={reference}", uuid), None
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "catalog.yml"
+            path.write_text(CATALOG, encoding="utf-8")
+            with patch.object(loader, "read_reference_metadata", side_effect=read) as inspect:
+                counts = index_references(
+                    client, {"index_name": "reference"}, catalog_location=path,
+                    documents=documents, resolve_file=lambda uuid: uuid,
+                )
+        self.assertEqual(
+            [call.args[2] for call in inspect.call_args_list],
+            [f"{number:03}" for number in range(1, 101)],
+        )
+        self.assertEqual(counts, {"collected": 1, "missing": 0, "error": 0})
+        doc = client.indices.docs["reference"]["DEMO:VCF"]
+        self.assertEqual(doc["inspected_file_uuid"], ["100"])
+        self.assertEqual(doc["reference_id"], "demo")

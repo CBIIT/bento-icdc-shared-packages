@@ -1,9 +1,9 @@
 # ICDC JBrowse Reference
 
 Resolve BAM and VCF header evidence against a reference catalog and index only
-the mapping summary for JBrowse. The package inspects a deterministic sample of
-files per study and file format (catalog `files_per_study_format`, default 5) and combines
-them into one summary; evidence stays in memory. A header match does not verify
+the mapping summary for JBrowse. The package samples files whose headers map
+to the catalog and combines them into one summary per study and file format;
+evidence stays in memory. A header match does not verify
 reference sequence identity.
 
 ## Check the package without databases
@@ -51,14 +51,16 @@ A `type: reference` definition requires an `index_name`. Its optional
 `source_index` defaults to `files`. The source must contain file documents with
 `type: file` and fields `uuid`, `study_code`, `file_name`, `file_format`.
 `study_code` can be a string or a list. The catalog's top-level
-`files_per_study_format` (positive integer, default 5) sets how many distinct
-BAM files and how many distinct VCF files are inspected per study; the lowest
-UUIDs are chosen, or all files when a study has fewer. Supply the deployed reference mapping
+`files_per_study_format` (positive integer, default 5) sets the target number of
+matching files per study and format. The loader attempts distinct UUIDs in
+ascending order until it reaches the target, exhausts the candidates, or
+attempts 100 files, whichever comes first. Unreadable, unmatched, and individually
+conflicting files do not count toward the target. Supply the deployed reference mapping
 in `mapping` when reusing an existing deployment. Use concrete index names.
 
 Refreshes upsert deterministic study/format IDs and retain documents for pairs
 no longer found in the source. The CLI reports per-index counts and exits nonzero
-when every sampled file for a study/format could not be read. Header evidence is held in memory
+when no attempted file for a study/format could be inspected. Header evidence is held in memory
 only. `--remap-only`, the Python `remap_only` argument, and
 `reference_remap_only` configuration are retired; rerun collection after catalog changes.
 

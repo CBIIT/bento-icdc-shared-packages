@@ -32,10 +32,14 @@ On Windows, activate with `.venv\Scripts\activate` and use
 `python scripts/project.py install` for editable installs.
 
 For a local Neo4j database restored from a dump, plus optional OpenSearch,
-JBrowse reference indexing, and the backend with automatic OpenSearch loading,
-see [Local development with Docker](docker/README.md). The backend is a Git
-submodule; clone with `--recurse-submodules`, or run
+JBrowse reference indexing, and the frontend/backend with automatic OpenSearch loading,
+see [Local development with Docker](docker/README.md). The frontend and backend
+are standalone repositories included as Git submodules under `apps/`;
+clone with `--recurse-submodules`, or run
 `git submodule update --init --recursive` in an existing clone.
+
+To import the local migration TSVs into Neo4j, follow [Load TSVs into local
+Neo4j](docker/README.md#load-tsvs-into-local-neo4j).
 
 ## Share and update dependencies
 
