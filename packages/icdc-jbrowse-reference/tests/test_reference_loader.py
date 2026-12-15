@@ -260,10 +260,12 @@ unresolved_references:
                 )
                 self.assertNotIn("/private/path", str(doc))
 
-    def test_catalog_manifest_resolves_pinned_catalog_url(self):
+    def test_catalog_manifest_resolves_branch_and_pinned_catalog_urls(self):
         from icdc_jbrowse_reference import canonical_reference
 
-        manifest = "https://raw.githubusercontent.com/CBIIT/repo/main/catalog/current.yml"
+        branch = "https://raw.githubusercontent.com/CBIIT/repo/refs/heads/ICDC-4322"
+        manifest = f"{branch}/catalog/current.yml"
+        unpinned = f"{branch}/catalog/references-v1.0.0.yml"
         pinned = (
             "https://raw.githubusercontent.com/CBIIT/repo/" + "a" * 40
             + "/catalog/references-v1.0.0.yml"
@@ -272,15 +274,18 @@ unresolved_references:
             "reference_catalog_manifest_url": manifest,
             "reference_catalog_url": "https://raw.githubusercontent.com/CBIIT/repo/main/old.yml",
         }}
-        with patch.object(canonical_reference, "urlopen", return_value=BytesIO(
-            f"catalog_release: v1.0.0\ncatalog_url: {pinned}\n".encode()
-        )) as request:
-            self.assertEqual(loader.resolve_reference_catalog(config), pinned)
-        request.assert_called_once_with(manifest, timeout=30)
-        unpinned = pinned.replace("a" * 40, "main")
+        for catalog_url in (unpinned, pinned):
+            with self.subTest(catalog_url=catalog_url), patch.object(
+                canonical_reference, "urlopen", return_value=BytesIO(
+                    f"catalog_release: v1.0.0\ncatalog_url: {catalog_url}\n".encode()
+                ),
+            ) as request:
+                self.assertEqual(loader.resolve_reference_catalog(config), catalog_url)
+            request.assert_called_once_with(manifest, timeout=30)
         for body in (
             f"catalog_url: {pinned}\n",
-            f"catalog_release: v1.0.0\ncatalog_url: {unpinned}\n",
+            "catalog_release: v1.0.0\n",
+            "catalog_release: v1.0.0\ncatalog_url: https://example.org/references.yml\n",
         ):
             with self.subTest(body=body), patch.object(
                 canonical_reference, "urlopen", return_value=BytesIO(body.encode()),

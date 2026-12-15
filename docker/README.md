@@ -331,7 +331,7 @@ or host port `9202`. The adapter explicitly skips `about_file` indexes because
 no about-page YAML is configured. It loads all other definitions from the
 backend YAML; the `external` type creates an index but does not retrieve external
 data. If a `reference` definition is present, the adapter resolves the same
-`current.yml` manifest used by the JBrowse example and passes its pinned
+`current.yml` manifest used by the JBrowse example and passes its
 `catalog_url` as `Config.jbrowse.reference_catalog_url` to `es_loader.py`.
 If there is no `reference` definition, use the separate JBrowse loader below.
 
