@@ -38,12 +38,13 @@ manifest such as `.../main/reference-genome-catalog/current.yml`:
 
 ```yaml
 catalog_release: v1.0.0
-catalog_url: https://raw.githubusercontent.com/CBIIT/bento-jbrowse-viewer/<commit-sha>/reference-genome-catalog/references-v1.0.0.yml
+catalog_url: https://raw.githubusercontent.com/CBIIT/bento-jbrowse-viewer/refs/heads/ICDC-4322/reference-genome-catalog/references-v1.0.0.yml
 ```
 
 The loader reads the manifest before indexing and then loads `catalog_url`.
-`catalog_url` must be a raw GitHub URL pinned to a full 40-character commit SHA,
-so publishing a catalog only requires updating the manifest.
+`catalog_url` must be a raw GitHub URL and may point to a branch or a full
+commit SHA. Branch URLs follow catalog updates on that branch; use a SHA when
+reproducible, immutable catalog contents are required.
 Relative config and definition catalog paths are resolved relative to their YAML
 files. The optional `--catalog` flag is relative to the current directory.
 

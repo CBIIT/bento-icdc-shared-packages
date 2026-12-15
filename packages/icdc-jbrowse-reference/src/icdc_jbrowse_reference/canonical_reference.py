@@ -280,7 +280,7 @@ def _read_raw_github(location):
 
 
 def resolve_catalog_manifest(location):
-    """Return the commit-pinned catalog URL named by a stable manifest URL."""
+    """Return the raw GitHub catalog URL named by a stable manifest URL."""
     _raw_github_ref(location)
     manifest = yaml.safe_load(_read_raw_github(location).decode("utf-8"))
     if not isinstance(manifest, dict):
@@ -289,8 +289,9 @@ def resolve_catalog_manifest(location):
     url = manifest.get("catalog_url")
     if not isinstance(release, str) or not release.strip():
         raise CatalogError("Catalog manifest requires catalog_release")
-    if not isinstance(url, str) or _raw_github_ref(url) is None:
-        raise CatalogError("Catalog manifest catalog_url must be pinned to a full commit SHA")
+    if not isinstance(url, str) or not url.strip():
+        raise CatalogError("Catalog manifest requires catalog_url")
+    _raw_github_ref(url)
     return url
 
 
