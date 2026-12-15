@@ -1,0 +1,17 @@
+**
+!security/
+!security/constraints.txt
+!packages/
+!packages/icdc-jbrowse-reference/
+!packages/icdc-jbrowse-reference/pyproject.toml
+!packages/icdc-jbrowse-reference/README.md
+!packages/icdc-jbrowse-reference/src/
+!packages/icdc-jbrowse-reference/src/**
+!examples/
+!examples/jbrowse-reference/
+!examples/jbrowse-reference/index_reference.py
+!examples/jbrowse-reference/reference_index.yml
+!examples/jbrowse-reference/references.yml
+!examples/jbrowse-reference/es_config.icdc.yml
+!examples/jbrowse-reference/reference_index.icdc.yml
+**/__pycache__/

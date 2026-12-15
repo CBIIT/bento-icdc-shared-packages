@@ -1,0 +1,16 @@
+Config:
+  es_host: http://opensearch:9200
+  neo4j_uri: bolt://neo4j:7687
+  neo4j_user: neo4j
+  neo4j_password: demo-password
+  neo4j_database: neo4j
+  jbrowse:
+    # Use the file service and reference catalog for the restored dataset.
+    file_service_api: https://files.example.invalid/api/files/
+    reference_catalog_file: references.yml
+    # Example only. Adapt the label, properties and study relationships
+    # to the schema in the restored dump.
+    neo4j_query: |
+      MATCH (file:File)
+      RETURN file.uuid AS uuid, file.study_code AS study_code,
+             file.file_format AS file_format, file.file_name AS file_name

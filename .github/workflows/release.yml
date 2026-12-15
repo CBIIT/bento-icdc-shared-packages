@@ -1,0 +1,160 @@
+name: Validate and release Python packages
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: '30 11 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: python-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      prerelease: ${{ steps.versions.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require release tags to point to a commit on main
+        if: github.ref_type == 'tag'
+        run: |
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "The release tag must point to a commit already merged into main."
+            exit 1
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install release tooling
+        run: |
+          # Hatchling 1.31.0 defaults to Core Metadata 2.4.
+          python -m pip install -r requirements-dev.txt 'hatchling==1.31.0'
+          python -m pip show hatchling packaging twine
+
+      - name: Validate the release version
+        id: versions
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            python scripts/project.py check
+            exit 0
+          fi
+          python scripts/project.py check --tag "$GITHUB_REF_NAME"
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import os
+          from packaging.version import Version
+          version = Version(os.environ["GITHUB_REF_NAME"])
+          if version.is_devrelease or version.local is not None:
+              raise SystemExit("Release tags require a public final, post, or prerelease version")
+          print(f"prerelease={str(version.is_prerelease).lower()}")
+          PY
+
+      - name: Lint and build distributions
+        run: |
+          python -m ruff check .
+          # Build in this environment so the pinned backend is used.
+          for manifest in packages/*/pyproject.toml; do
+            python -m build --no-isolation --outdir "$PWD/release-assets" "${manifest%/pyproject.toml}"
+          done
+          python -m twine check --strict release-assets/*.whl release-assets/*.tar.gz
+
+      - name: Install and test the built wheels
+        shell: bash
+        run: |
+          mkdir dependency-audit
+          python -m venv --without-pip "$RUNNER_TEMP/icdc-consumer"
+          consumer="$RUNNER_TEMP/icdc-consumer/bin/python"
+          python security/dependency_inventory.py release-assets --extras security/audit-extras.txt \
+            > dependency-audit/package-inputs.txt
+          python -m pip --python "$consumer" install -c security/constraints.txt \
+            -r dependency-audit/package-inputs.txt
+          python -m pip --python "$consumer" check
+          python scripts/verify_wheels.py --python "$consumer" release-assets/*.whl
+          python -m pip --python "$consumer" inspect > dependency-audit/dependency-inventory.json
+          python security/dependency_inventory.py release-assets \
+            --inspection dependency-audit/dependency-inventory.json \
+            > dependency-audit/resolved-dependencies.txt
+          python -m pip --python "$consumer" install 'pytest>=8,<10' 'packaging>=24,<27' \
+            -c security/constraints.txt -c dependency-audit/resolved-dependencies.txt
+          "$consumer" scripts/project.py test
+
+      - name: Audit exact third-party runtime versions
+        shell: bash
+        run: |
+          if [[ -s dependency-audit/resolved-dependencies.txt ]]; then
+            python -m pip_audit --strict --no-deps --disable-pip \
+              -r dependency-audit/resolved-dependencies.txt --format json \
+              --output dependency-audit/cve-report.json
+          else
+            printf '{"dependencies":[],"message":"No third-party runtime dependencies resolved."}\n' \
+              > dependency-audit/cve-report.json
+          fi
+
+      - name: Save dependency inventory and findings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-dependency-audit
+          path: dependency-audit/
+          if-no-files-found: warn
+          overwrite: true
+
+      - name: Save tested packages
+        if: github.event_name == 'pull_request' || github.ref_type == 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-release-assets
+          path: release-assets/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: github-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-release-assets
+          path: release-assets/
+
+      - name: Publish tested packages as release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        shell: bash
+        run: |
+          shopt -s nullglob
+          wheels=(release-assets/*.whl)
+          sdists=(release-assets/*.tar.gz)
+          if (( ${#wheels[@]} == 0 || ${#wheels[@]} != ${#sdists[@]} )); then
+            echo "Expected a wheel and source distribution for each package."
+            exit 1
+          fi
+          options=(--verify-tag --generate-notes)
+          if [[ "$PRERELEASE" == true ]]; then
+            options+=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" "${wheels[@]}" "${sdists[@]}" "${options[@]}"

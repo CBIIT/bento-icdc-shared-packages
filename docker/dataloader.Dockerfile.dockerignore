@@ -1,0 +1,10 @@
+**
+!security/
+!security/constraints.txt
+!packages/
+!packages/icdc-jbrowse-reference/
+!packages/icdc-jbrowse-reference/**
+!docker/
+!docker/run-dataloader.py
+**/__pycache__
+**/*.pyc

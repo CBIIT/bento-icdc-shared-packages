@@ -1,0 +1,8 @@
+[submodule "apps/bento-icdc-backend"]
+	path = apps/bento-icdc-backend
+	url = https://github.com/CBIIT/bento-icdc-backend.git
+	branch = ICDC-4322
+[submodule "apps/bento-icdc-frontend"]
+	path = apps/bento-icdc-frontend
+	url = https://github.com/CBIIT/bento-icdc-frontend.git
+	branch = development

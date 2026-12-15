@@ -1,0 +1,2 @@
+# Add each supported optional runtime feature as distribution[extra].
+# The current four distributions do not define runtime extras.
