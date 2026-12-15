@@ -222,7 +222,8 @@ def build_reference_documents(representatives, resolve_file, catalog):
         }
         errors = []
         attempts = 0
-        for attempts, uuid in enumerate(uuids, 1):
+        for uuid in uuids:
+            attempts += 1
             stage = "file_service"
             try:
                 location = resolve_file(uuid)
@@ -255,7 +256,8 @@ def build_reference_documents(representatives, resolve_file, catalog):
             doc["initial_region"] = doc["initial_region"] or region
             if len(doc["inspected_file_uuid"]) == catalog.files_per_study_format:
                 break
-        if len(errors) == attempts:
+
+        if attempts > 0 and len(errors) == attempts:
             doc["status"] = "error"
         else:
             doc["status"] = "collected" if doc["inspected_file_uuid"] else "missing"
