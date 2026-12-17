@@ -134,7 +134,9 @@ references:
             uri: *uu_aliases
             locationType: UriLocation
 
-    annotation_tracks: []
+    annotation_tracks:
+      - GCF_011100685.1_UU_Cfam_GSD_1.0.ncbiRefSeq
+      - GCF_011100685.1_UU_Cfam_GSD_1.0.ensGene
 
   - id: ROS_Cfam_1.0
     status: verified
@@ -192,7 +194,9 @@ references:
             uri: *ros_aliases
             locationType: UriLocation
 
-    annotation_tracks: []
+    annotation_tracks:
+      - GCF_014441545.1_ROS_Cfam_1.0.ncbiRefSeq
+      - GCF_014441545.1_ROS_Cfam_1.0.ensGene
 
 # Possible custom distributions requiring further investigation.
 unresolved_references:

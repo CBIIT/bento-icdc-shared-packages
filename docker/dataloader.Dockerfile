@@ -6,12 +6,9 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=dataloader_source /requirements.txt ./requirements.txt
-# elasticsearch==7.13 references np.float_, which NumPy 2 removed; pandas 3 requires NumPy 2.
-RUN python -m pip install --no-cache-dir -r requirements.txt "numpy<2" "pandas<3"
-
 COPY security/constraints.txt /build/constraints.txt
-COPY packages/icdc-jbrowse-reference /build/package
-RUN python -m pip install --no-cache-dir -c /build/constraints.txt /build/package \
+# elasticsearch==7.13 references np.float_, which NumPy 2 removed; pandas 3 requires NumPy 2.
+RUN python -m pip install --no-cache-dir -c /build/constraints.txt -r requirements.txt "numpy<2" "pandas<3" \
     && python -m pip check \
     && rm -rf /build
 

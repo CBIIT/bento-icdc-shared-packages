@@ -309,8 +309,8 @@ The dataloader image includes:
   `e26839bf19507bac24e1d97e1efe30611bca8462`, plus the dataloader's
   `config/props-icdc.yml`. Both model files and the property config are required
   to populate the model indexes.
-- This workspace's JBrowse reference package, installed over the dataloader's
-  older pinned package to retain current manifest resolution and sampling.
+- The JBrowse reference package pinned in the selected dataloader's
+  `requirements.txt`.
 
 No model or config paths from the host are needed. Override `DATALOADER_SOURCE`
 or `MODEL_SOURCE` in `.env` to select another Git ref or local checkout, just as
